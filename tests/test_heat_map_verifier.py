@@ -116,6 +116,9 @@ class HeatMapVerifierTests(unittest.TestCase):
             self.assertEqual(report["winner"]["config_id"], "candidate_a")
             self.assertEqual(report["survivor_count"], 1)
             self.assertTrue(Path(report["report_path"]).exists())
+            markdown = Path(report["report_path"]).with_suffix(".md").read_text(encoding="utf-8")
+            self.assertIn("熱圖驗證報告 · nightly_suite<br>\nHeat Map Verification Report · nightly_suite", markdown)
+            self.assertIn("排名第一的候選為 `candidate_a`。<br>\n  The top-ranked candidate is `candidate_a`.", markdown)
 
             history_path = reports_dir / "heat_map_verification_history.json"
             self.assertTrue(history_path.exists())

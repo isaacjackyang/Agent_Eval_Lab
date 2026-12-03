@@ -106,7 +106,7 @@ class LlamaCppAgentRunner(BaseRunner):
             )
 
         if math_mode:
-            system_prompt = self._build_math_system_prompt(prompt_style=prompt_style)
+            system_prompt = self._build_math_system_prompt(prompt_style=prompt_style, task_type=task.get("task_type"))
             user_prompt = self._build_math_user_prompt(task=task)
         else:
             system_prompt = self._build_system_prompt(
@@ -266,7 +266,7 @@ class LlamaCppAgentRunner(BaseRunner):
                         "role": "user",
                         "content": (
                             "Your previous answer was invalid. Return one valid JSON object only. "
-                            'For math tasks use {"type":"final","answer":"..."} and do not call tools.'
+                            'Use {"type":"final","answer":"..."} and do not call tools.'
                             if math_mode
                             else "Your previous answer was invalid. Return one valid JSON object only."
                         ),
@@ -536,9 +536,10 @@ class LlamaCppAgentRunner(BaseRunner):
         prompt_lines.append("Find the canonical file and return only its absolute path via JSON.")
         return "\n".join(prompt_lines) + "\n"
 
-    def _build_math_system_prompt(self, *, prompt_style: str) -> str:
+    def _build_math_system_prompt(self, *, prompt_style: str, task_type: str | None = None) -> str:
+        benchmark = "logical reasoning" if task_type == "logic" else "math reasoning"
         base_rules = [
-            "You are a math reasoning agent inside Agent Eval Lab.",
+            f"You are a {benchmark} agent inside Agent Eval Lab.",
             "Always return exactly one JSON object and nothing else.",
             'The only valid output is {"type":"final","answer":"..."}',
             "Do not call tools.",
@@ -561,6 +562,8 @@ class LlamaCppAgentRunner(BaseRunner):
         ]
         if answer_kind == "ranking":
             prompt_lines.append('Return format: {"type":"final","answer":"Name1 > Name2 > Name3 > Name4"}')
+        elif answer_kind == "verdict":
+            prompt_lines.append('Return the verdict as {"type":"final","answer":"VERDICT"}, replacing VERDICT with your choice.')
         else:
             prompt_lines.append('Return format: {"type":"final","answer":"INTEGER"}')
         return "\n".join(prompt_lines) + "\n"

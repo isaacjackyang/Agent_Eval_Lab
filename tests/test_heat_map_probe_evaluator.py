@@ -21,8 +21,7 @@ def _config() -> dict:
                     "repeat_count": 1,
                 },
                 "probe_a": {
-                    "label": "Deployment Probe",
-                    "task_type": "deployment",
+                    "task_type": "logic",
                     "seeds": [1101, 1103],
                 },
                 "probe_b": {
@@ -55,8 +54,8 @@ def _config() -> dict:
 
 def _fake_run(*, seed, task_type=None, **kwargs) -> dict:
     score = {
-        ("deployment", 1101): 0.80,
-        ("deployment", 1103): 0.90,
+        ("logic", 1101): 0.80,
+        ("logic", 1103): 0.90,
         ("handoff", 2101): 0.70,
         ("handoff", 2103): 0.80,
         (None, 101): 0.85,
@@ -91,6 +90,8 @@ class HeatMapProbeEvaluatorTests(unittest.TestCase):
             )
 
         self.assertAlmostEqual(result["candidate_summary"]["probe_summaries"]["probe_a"]["suite_score"], 0.85, places=4)
+        self.assertEqual(result["candidate_summary"]["probe_summaries"]["probe_a"]["task_type"], "logic")
+        self.assertEqual(result["candidate_summary"]["probe_summaries"]["probe_a"]["label"], "Logical Judgment and Reasoning")
         self.assertAlmostEqual(result["candidate_summary"]["probe_summaries"]["probe_b"]["suite_score"], 0.75, places=4)
         self.assertAlmostEqual(result["candidate_summary"]["suite_score"], 0.80, places=4)
         self.assertEqual(len(result["candidate_runs"]), 4)

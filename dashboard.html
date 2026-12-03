@@ -1534,6 +1534,7 @@ function taskTypeCopy(value, fallbackLabel=null){
   if(normalized === 'handoff') return { zh:'交接任務', en:'Handoff' };
   if(normalized === 'operations') return { zh:'營運任務', en:'Operations' };
   if(normalized === 'math') return { zh:'數學計算', en:'Math Calculation' };
+  if(normalized === 'logic') return { zh:'邏輯判斷與推理', en:'Logical Judgment and Reasoning' };
   if(fallbackLabel) return { zh:`${fallbackLabel}`, en:`${fallbackLabel}` };
   return sameBi(value || '-');
 }
@@ -2501,7 +2502,7 @@ function drawLineChart(canvas, items){
   ctx.fillStyle = '#08101d';
   ctx.fillRect(0, 0, w, h);
 
-  const padL = 54, padR = 20, padT = 24, padB = 58;
+  const padL = 54, padR = 20, padT = 48, padB = 58;
   const chartW = w - padL - padR;
   const chartH = h - padT - padB;
 
@@ -2524,8 +2525,9 @@ function drawLineChart(canvas, items){
 
   if(!items.length){
     ctx.fillStyle = '#8da5ca';
-    ctx.font = '13px Bahnschrift';
-    ctx.fillText('本輪尚無分數資料 / No score data in current round', padL, padT + 22);
+    ctx.font = '13px Bahnschrift, "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif';
+    ctx.fillText('本輪尚無分數資料', padL, padT + 22, chartW);
+    ctx.fillText('No score data in current round', padL, padT + 40, chartW);
     return;
   }
 
@@ -2599,13 +2601,20 @@ function drawLineChart(canvas, items){
   const fitnessText = Number.isFinite(Number(latestFitness)) ? Number(latestFitness).toFixed(3) : String(latestFitness);
   const overallText = Number.isFinite(Number(latestOverall)) ? Number(latestOverall).toFixed(3) : String(latestOverall);
   ctx.fillStyle = '#dce9ff';
-  ctx.font = '12px Bahnschrift';
-  ctx.fillText(`Fitness ${fitnessText}`, padL, 16);
-  ctx.fillText(`Overall ${overallText}`, padL + 128, 16);
-  ctx.fillStyle = '#63a6ff';
-  ctx.fillRect(padL - 18, 8, 12, 3);
-  ctx.fillStyle = '#69e28b';
-  ctx.fillRect(padL + 110, 8, 12, 3);
+  ctx.font = '12px Bahnschrift, "Microsoft JhengHei", "Noto Sans CJK TC", sans-serif';
+  const legendWidth = Math.min(128, chartW / 2);
+  const legend = [
+    [`適應度 ${fitnessText}`, `Fitness ${fitnessText}`, '#63a6ff'],
+    [`整體分數 ${overallText}`, `Overall ${overallText}`, '#69e28b'],
+  ];
+  legend.forEach(([chinese, english, color], index) => {
+    const x = padL + index * legendWidth;
+    ctx.fillStyle = color;
+    ctx.fillRect(x - 18, 13, 12, 3);
+    ctx.fillStyle = '#dce9ff';
+    ctx.fillText(chinese, x, 18, legendWidth - 20);
+    ctx.fillText(english, x, 34, legendWidth - 20);
+  });
 }
 
 /* function renderBaseline(hist){
@@ -3395,6 +3404,11 @@ function syncControlConfigOptions(configs, defaultConfig){
   controlConfigSignature = signature;
 }
 
+function taskTypeOptionLabel(item){
+  const copy = taskTypeCopy(item.value, item.label || item.value);
+  return `${copy.zh} / ${copy.en}`;
+}
+
 function syncTaskTypeOptions(taskTypes, defaultTaskType){
   const select = document.getElementById('taskType');
   const signature = JSON.stringify([taskTypes || [], defaultTaskType || null]);
@@ -3408,8 +3422,7 @@ function syncTaskTypeOptions(taskTypes, defaultTaskType){
   (taskTypes || []).forEach(item => {
     const option = document.createElement('option');
     option.value = item.value;
-    const copy = taskTypeCopy(item.value, item.label || item.value);
-    option.textContent = `${copy.zh} / ${copy.en}`;
+    option.textContent = taskTypeOptionLabel(item);
     select.appendChild(option);
   });
 
@@ -3473,14 +3486,14 @@ function ensureRelayerAdvancedControls(){
   relayerAdvancedControlsReady = true;
 }
 
-function syncSelectOptions(selectId, options, selectedValue){
+function syncSelectOptions(selectId, options, selectedValue, formatOption = item => item.label || item.value){
   const select = document.getElementById(selectId);
   const currentValue = selectedValue || select.value;
   select.innerHTML = '';
   (options || []).forEach(item => {
     const option = document.createElement('option');
     option.value = item.value;
-    option.textContent = item.label || item.value;
+    option.textContent = formatOption(item);
     select.appendChild(option);
   });
   if(currentValue && [...select.options].some(option => option.value === currentValue)){
@@ -4297,8 +4310,8 @@ function updateHeatMapEditorSummary(){
     document.getElementById('heatMapMinBlockLen').value = scan.min_block_len ?? config.heat_map_plan?.scan?.min_block_len ?? '';
     document.getElementById('heatMapMaxBlockLen').value = scan.max_block_len ?? config.heat_map_plan?.scan?.max_block_len ?? '';
     document.getElementById('heatMapRepeatCount').value = scan.repeat_count ?? config.heat_map_plan?.repeat_count ?? '';
-    syncSelectOptions('heatMapProbeATaskType', taskTypes, probeA.task_type || config.heat_map_plan?.probe_a?.task_type);
-    syncSelectOptions('heatMapProbeBTaskType', taskTypes, probeB.task_type || config.heat_map_plan?.probe_b?.task_type);
+    syncSelectOptions('heatMapProbeATaskType', taskTypes, probeA.task_type || config.heat_map_plan?.probe_a?.task_type, taskTypeOptionLabel);
+    syncSelectOptions('heatMapProbeBTaskType', taskTypes, probeB.task_type || config.heat_map_plan?.probe_b?.task_type, taskTypeOptionLabel);
     document.getElementById('heatMapProbeASeeds').value = (probeA.seeds || config.heat_map_plan?.probe_a?.seeds || []).join(',');
     document.getElementById('heatMapProbeBSeeds').value = (probeB.seeds || config.heat_map_plan?.probe_b?.seeds || []).join(',');
     document.getElementById('heatMapTopK').value = settings.top_k ?? config.heat_map_plan?.top_k ?? '';
@@ -4355,8 +4368,8 @@ function renderHeatMapEditor(control){
     document.getElementById('heatMapMinBlockLen').value = scan.min_block_len ?? config.heat_map_plan?.scan?.min_block_len ?? '';
     document.getElementById('heatMapMaxBlockLen').value = scan.max_block_len ?? config.heat_map_plan?.scan?.max_block_len ?? '';
     document.getElementById('heatMapRepeatCount').value = scan.repeat_count ?? config.heat_map_plan?.repeat_count ?? '';
-    syncSelectOptions('heatMapProbeATaskType', taskTypes, probeA.task_type || config.heat_map_plan?.probe_a?.task_type);
-    syncSelectOptions('heatMapProbeBTaskType', taskTypes, probeB.task_type || config.heat_map_plan?.probe_b?.task_type);
+    syncSelectOptions('heatMapProbeATaskType', taskTypes, probeA.task_type || config.heat_map_plan?.probe_a?.task_type, taskTypeOptionLabel);
+    syncSelectOptions('heatMapProbeBTaskType', taskTypes, probeB.task_type || config.heat_map_plan?.probe_b?.task_type, taskTypeOptionLabel);
     document.getElementById('heatMapProbeASeeds').value = (probeA.seeds || config.heat_map_plan?.probe_a?.seeds || []).join(',');
     document.getElementById('heatMapProbeBSeeds').value = (probeB.seeds || config.heat_map_plan?.probe_b?.seeds || []).join(',');
     document.getElementById('heatMapTopK').value = settings.top_k ?? config.heat_map_plan?.top_k ?? '';

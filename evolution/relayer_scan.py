@@ -26,6 +26,7 @@ from evolution.relayer_plan import (
 )
 from rollback.baseline_manager import assess_candidate, load_baseline, write_baseline
 from runners.relayer_runner import RecordingLayerBackend, RelayerRunner
+from storage.bilingual_report import bullet, section
 from storage.heat_map_artifacts import build_heat_map_artifacts
 from storage.history_writer import append_history_entry, write_json
 
@@ -44,15 +45,6 @@ def _format_metric(value: Any) -> str:
     if isinstance(value, float):
         return f"{value:.4f}"
     return str(value)
-
-
-def _append_bilingual(lines: list[str], english: str, chinese: str, *, bullet: bool = False) -> None:
-    if bullet:
-        lines.append(f"- {english}")
-        lines.append(f"  {chinese}")
-        return
-    lines.append(english)
-    lines.append(chinese)
 
 
 def _heat_map_scoring_configured(config: dict[str, Any]) -> bool:
@@ -194,87 +186,68 @@ def _write_relayer_report_readme(
     summary: dict[str, Any],
     manifest: dict[str, Any],
 ) -> None:
-    best_cell = summary.get("best_cell", {}) if isinstance(summary.get("best_cell"), dict) else {}
-    verification = manifest.get("verification", {}) if isinstance(manifest.get("verification"), dict) else {}
-    baseline_decision = manifest.get("baseline_decision", {}) if isinstance(manifest.get("baseline_decision"), dict) else {}
-    uses_real_probes = bool(manifest.get("scoring_mode") == "heat_map_probes")
-    heatmap_summary_text = (
-        "RYS-style probe deltas over scanned layer windows"
-        if uses_real_probes
-        else "synthetic ranking over scanned layer windows"
-    )
-    quick_start_text = (
-        "RYS-style probe-delta heat map."
-        if uses_real_probes
-        else "synthetic ranking heat map."
-    )
-    lines = [f"# Relayer Scan Report / Relayer 掃描報告: {run_id}", "", "## TL;DR / 快速摘要", ""]
-    _append_bilingual(
-        lines,
-        f"Open `artifacts/heatmap.png` first to see the {heatmap_summary_text}.",
-        "先看 `artifacts/heatmap.png`，它會顯示掃描過的 layer windows 的 synthetic ranking。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"Best cell is `{best_cell.get('config_id', '-')}` with delta `{_format_metric(best_cell.get('delta_suite_score'))}`.",
-        f"最佳 cell 是 `{best_cell.get('config_id', '-')}`，delta 為 `{_format_metric(best_cell.get('delta_suite_score'))}`。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"Verification winner is `{verification.get('winner', {}).get('config_id', '-') if verification else '-'}` and baseline decision is `{baseline_decision.get('status', '-')}`.",
-        f"Verification winner 是 `{verification.get('winner', {}).get('config_id', '-') if verification else '-'}`，baseline decision 是 `{baseline_decision.get('status', '-')}`。",
-        bullet=True,
-    )
-    lines.extend(["", "## Quick Start / 先看哪裡", ""])
-    _append_bilingual(lines, f"`artifacts/heatmap.png`: {quick_start_text}", "`artifacts/heatmap.png`：synthetic ranking 熱圖。", bullet=True)
-    _append_bilingual(lines, "`summary.json`: summary with best cell, top candidates, and matrix.", "`summary.json`：包含 best cell、top candidates 與矩陣的摘要。", bullet=True)
-    _append_bilingual(lines, "`aggregated.csv`: flat table of all candidate results.", "`aggregated.csv`：所有 candidate 結果的平面表格。", bullet=True)
-    _append_bilingual(lines, "`manifest.json`: report index plus verification and baseline-gate outputs.", "`manifest.json`：報告索引，外加 verification 與 baseline gate 結果。", bullet=True)
-    _append_bilingual(lines, "`candidate_results.json`: resumable candidate result snapshot.", "`candidate_results.json`：可用於 resume 的 candidate 結果快照。", bullet=True)
-    lines.extend(["", "## Scan Summary / 掃描摘要", ""])
-    _append_bilingual(lines, f"Best cell: `{best_cell.get('config_id', '-')}`", f"最佳 cell：`{best_cell.get('config_id', '-')}`", bullet=True)
-    _append_bilingual(
-        lines,
-        f"Best layers: `start={best_cell.get('x_value', best_cell.get('start_layer', '-'))}, end={best_cell.get('y_value', best_cell.get('end_layer', '-'))}`",
-        f"最佳 layers：`start={best_cell.get('x_value', best_cell.get('start_layer', '-'))}, end={best_cell.get('y_value', best_cell.get('end_layer', '-'))}`",
-        bullet=True,
-    )
-    _append_bilingual(lines, f"Best delta: `{_format_metric(best_cell.get('delta_suite_score'))}`", f"最佳 delta：`{_format_metric(best_cell.get('delta_suite_score'))}`", bullet=True)
-    _append_bilingual(lines, f"Candidate count: `{manifest.get('candidate_count', '-')}`", f"Candidate 數量：`{manifest.get('candidate_count', '-')}`", bullet=True)
-    _append_bilingual(
-        lines,
-        f"Verification winner: `{verification.get('winner', {}).get('config_id', '-') if verification else '-'}`",
-        f"Verification winner：`{verification.get('winner', {}).get('config_id', '-') if verification else '-'}`",
-        bullet=True,
-    )
-    _append_bilingual(lines, f"Baseline decision: `{baseline_decision.get('status', '-')}`", f"Baseline decision：`{baseline_decision.get('status', '-')}`", bullet=True)
-    lines.extend(["", "## Interpretation / 怎麼解讀", ""])
-    _append_bilingual(
-        lines,
-        "Relayer scan first builds a synthetic ranking over candidate layer windows.",
-        "Relayer scan 會先對 candidate layer windows 建立 synthetic ranking。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "The `artifacts/` folder shows the ranking heat map and related synthetic score outputs.",
-        "`artifacts/` 資料夾會放 ranking heat map 與相關 synthetic score 輸出。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "Use `verification` and `baseline_decision` to confirm whether the synthetic winner also survives real evaluation.",
-        "請用 `verification` 與 `baseline_decision` 來確認 synthetic winner 是否也通過真實驗證。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "A verification winner can still be rejected if the baseline gate says the gain is not safe enough.",
-        "就算 verification 有 winner，只要 baseline gate 判定不夠安全，最後仍可能被拒絕。",
-        bullet=True,
-    )
+    best_cell = summary.get("best_cell") or {}
+    verification = manifest.get("verification") or {}
+    decision = manifest.get("baseline_decision") or {}
+    uses_real_probes = manifest.get("scoring_mode") == "heat_map_probes"
+    if uses_real_probes:
+        chart_zh = "各層區間相對基準的 RYS 探針分數差"
+        chart_en = "RYS probe score deltas against the baseline across layer windows"
+        interpretation_zh = "每個格點依據 RYS 探針相對基準的分數差排名。"
+        interpretation_en = "Cells are ranked by their RYS probe score deltas against the baseline."
+    else:
+        chart_zh = "各層區間的模擬排名"
+        chart_en = "synthetic rankings across layer windows"
+        interpretation_zh = "每個格點依據模擬評分排名，前幾名候選可進一步接受實際驗證。"
+        interpretation_en = "Cells are ranked by synthetic scores. Top candidates can advance to real verification."
+
+    candidate_id = best_cell.get("config_id", "-")
+    start_layer = best_cell.get("start_layer", best_cell.get("y_value", "-"))
+    end_layer = best_cell.get("end_layer", best_cell.get("x_value", "-"))
+    delta = _format_metric(best_cell.get("delta_suite_score"))
+    candidate_count = manifest.get("candidate_count", "-")
+    winner = (verification.get("winner") or {}).get("config_id", "-")
+    status = decision.get("status", "-")
+    status_zh, status_en = {
+        "verification_skipped": ("已略過驗證", "Verification skipped"),
+        "no_verified_improvement": ("未驗證出改善", "No verified improvement"),
+        "promoted": ("已升級基準", "Baseline promoted"),
+        "rejected": ("未通過基準門檻", "Rejected by the baseline gate"),
+        "accepted_unpersisted": ("已通過門檻，尚未儲存", "Accepted and unsaved"),
+    }.get(status, (status, status))
+
+    lines: list[str] = []
+    section(lines, f"Relayer 掃描報告 · {run_id}", f"Relayer Scan Report · {run_id}", title=True)
+    section(lines, "快速摘要", "Quick Summary")
+    bullet(lines, f"先看 `artifacts/heatmap.png`，掌握{chart_zh}。",
+           f"Open `artifacts/heatmap.png` to see {chart_en}.")
+    bullet(lines, f"最佳格點為 `{candidate_id}`，與基準的分數差為 `{delta}`。",
+           f"The best cell is `{candidate_id}` with a score delta of `{delta}` against the baseline.")
+    bullet(lines, f"驗證優勝者為 `{winner}`。基準決策為「{status_zh}」。",
+           f"The verification winner is `{winner}`. Baseline decision: {status_en}.")
+
+    section(lines, "先看哪裡", "Quick Start")
+    bullet(lines, f"`artifacts/heatmap.png`：{chart_zh}。", f"`artifacts/heatmap.png`: {chart_en}.")
+    bullet(lines, "`summary.json`：最佳格點、前幾名候選與矩陣。",
+           "`summary.json`: Best cell, top candidates, and matrix.")
+    bullet(lines, "`aggregated.csv`：所有候選結果。", "`aggregated.csv`: All candidate results.")
+    bullet(lines, "`manifest.json`：報告索引、驗證結果與基準門檻決策。",
+           "`manifest.json`: Report index, verification results, and baseline-gate decision.")
+    bullet(lines, "`candidate_results.json`：可用來續跑的候選結果快照。",
+           "`candidate_results.json`: Candidate result snapshot for resuming the scan.")
+    if verification:
+        bullet(lines, "[驗證報告](verification.md)列出基準及候選排名。",
+               "The [verification report](verification.md) lists the baseline and candidate rankings.")
+
+    section(lines, "掃描摘要", "Scan Summary")
+    bullet(lines, f"最佳區間從第 `{start_layer}` 層到第 `{end_layer}` 層。",
+           f"The best window spans layers `{start_layer}` to `{end_layer}`.")
+    bullet(lines, f"共掃描 `{candidate_count}` 個候選。", f"Scanned `{candidate_count}` candidates.")
+
+    section(lines, "怎麼解讀", "Interpretation")
+    bullet(lines, interpretation_zh, interpretation_en)
+    bullet(lines, "查看 `verification` 與 `baseline_decision`，確認候選是否通過驗證及基準門檻。",
+           "Check `verification` and `baseline_decision` to see whether a candidate cleared verification and the baseline gate.")
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

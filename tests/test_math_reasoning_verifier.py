@@ -18,6 +18,25 @@ def _config() -> dict:
 
 
 class MathReasoningVerifierTests(unittest.TestCase):
+    def test_logic_verdict_distinguishes_wrong_answers_from_invalid_format(self) -> None:
+        task = {
+            "expected_output": "unknown",
+            "allowed_tools": [],
+            "metadata": {"answer_kind": "verdict", "choices": ["entailed", "contradicted", "unknown"]},
+        }
+        for output, passed, bad_format in (
+            ("Unknown", True, False),
+            ("contradicted", False, False),
+            ("Maybe", False, True),
+        ):
+            with self.subTest(output=output):
+                result = RunnerResult(output, 1, 0, 1.2, None, None, 80, [], {})
+                verdict = verify_task(task=task, runner_result=result, config=_config())
+
+                self.assertEqual(verdict["passed"], passed)
+                self.assertEqual("bad_format" in verdict["failure_tags"], bad_format)
+                self.assertEqual(verdict["subscores"]["verify"], float(passed))
+
     def test_exact_integer_answer_passes(self) -> None:
         task = {
             "expected_output": "42",

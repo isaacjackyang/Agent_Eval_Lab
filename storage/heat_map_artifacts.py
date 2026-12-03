@@ -2,30 +2,20 @@ from __future__ import annotations
 
 import csv
 import math
-import struct
-import zlib
+import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from storage.bilingual_report import bullet, section
 from storage.history_writer import write_json
 
 try:
     from PIL import Image, ImageDraw, ImageFont
-
-    _PIL_AVAILABLE = True
-    try:
-        _BICUBIC = Image.Resampling.BICUBIC
-    except AttributeError:  # pragma: no cover - Pillow < 9
-        _BICUBIC = Image.BICUBIC
-except ImportError:  # pragma: no cover - fallback path
-    Image = None
-    ImageDraw = None
-    ImageFont = None
-    _PIL_AVAILABLE = False
-    _BICUBIC = None
+except ImportError:  # pragma: no cover - environment dependent
+    Image = ImageDraw = ImageFont = None
 
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _FIG_BG = (247, 245, 241, 255)
 _PANEL_BG = (255, 252, 248, 255)
 _TEXT_PRIMARY = (39, 43, 51, 255)
@@ -37,7 +27,6 @@ _POSITIVE = (179, 27, 61, 255)
 _NEGATIVE = (43, 108, 176, 255)
 _BASELINE_MARK = (28, 33, 40, 255)
 _BEST_MARK = (28, 206, 79, 255)
-_WHITE = (255, 255, 255, 255)
 
 
 def _channel_projection(summary: dict[str, Any], channel_id: str) -> dict[str, Any]:
@@ -101,15 +90,6 @@ def _format_metric(value: Any, digits: int = 4) -> str:
     if isinstance(value, float):
         return f"{value:.{digits}f}"
     return str(value)
-
-
-def _append_bilingual(lines: list[str], english: str, chinese: str, *, bullet: bool = False) -> None:
-    if bullet:
-        lines.append(f"- {english}")
-        lines.append(f"  {chinese}")
-        return
-    lines.append(english)
-    lines.append(chinese)
 
 
 def _iter_cells(summary: dict[str, Any]) -> list[dict[str, Any]]:
@@ -187,77 +167,6 @@ def _write_top_candidates_csv(path: Path, summary: dict[str, Any]) -> None:
             writer.writerow({field: cell.get(field, "") for field in fields})
 
 
-def _set_pixel(buffer: bytearray, width: int, height: int, x: int, y: int, color: tuple[int, int, int, int]) -> None:
-    if x < 0 or y < 0 or x >= width or y >= height:
-        return
-    offset = (y * width + x) * 4
-    buffer[offset : offset + 4] = bytes(color)
-
-
-def _fill_rect(
-    buffer: bytearray,
-    width: int,
-    height: int,
-    x0: int,
-    y0: int,
-    rect_width: int,
-    rect_height: int,
-    color: tuple[int, int, int, int],
-) -> None:
-    for y in range(y0, y0 + rect_height):
-        for x in range(x0, x0 + rect_width):
-            _set_pixel(buffer, width, height, x, y, color)
-
-
-def _stroke_rect(
-    buffer: bytearray,
-    width: int,
-    height: int,
-    x0: int,
-    y0: int,
-    rect_width: int,
-    rect_height: int,
-    color: tuple[int, int, int, int],
-    thickness: int = 1,
-) -> None:
-    for index in range(thickness):
-        for x in range(x0 + index, x0 + rect_width - index):
-            _set_pixel(buffer, width, height, x, y0 + index, color)
-            _set_pixel(buffer, width, height, x, y0 + rect_height - 1 - index, color)
-        for y in range(y0 + index, y0 + rect_height - index):
-            _set_pixel(buffer, width, height, x0 + index, y, color)
-            _set_pixel(buffer, width, height, x0 + rect_width - 1 - index, y, color)
-
-
-def _png_chunk(kind: bytes, payload: bytes) -> bytes:
-    crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
-    return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
-
-
-def _encode_png(
-    *,
-    width: int,
-    height: int,
-    rgba: bytearray,
-    metadata: dict[str, str],
-) -> bytes:
-    rows = bytearray()
-    for y in range(height):
-        start = y * width * 4
-        end = start + (width * 4)
-        rows.append(0)
-        rows.extend(rgba[start:end])
-
-    chunks = [
-        _png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)),
-    ]
-    for key, value in metadata.items():
-        chunks.append(_png_chunk(b"tEXt", f"{key}\x00{value}".encode("latin-1", errors="replace")))
-    chunks.append(_png_chunk(b"IDAT", zlib.compress(bytes(rows), level=9)))
-    chunks.append(_png_chunk(b"IEND", b""))
-    return PNG_SIGNATURE + b"".join(chunks)
-
-
 def _lerp_channel(start: int, end: int, t: float) -> int:
     return int(round(start + ((end - start) * max(0.0, min(1.0, t)))))
 
@@ -283,145 +192,65 @@ def _delta_color(delta: float | None, max_abs_delta: float) -> tuple[int, int, i
     return _blend(_NEUTRAL_FILL, _NEGATIVE, magnitude)
 
 
-def _write_heatmap_png_fallback(path: Path, summary: dict[str, Any], title: str) -> None:
-    x_values = summary.get("x_values", [])
-    y_values = summary.get("y_values", [])
-    grid_width = max(1, len(x_values))
-    grid_height = max(1, len(y_values))
-    cell_size = 36
-    padding = 18
-    legend_width = 18
-    width = padding * 3 + (grid_width * cell_size) + legend_width + 12
-    height = padding * 2 + (grid_height * cell_size)
-    rgba = bytearray(list(_FIG_BG) * width * height)
-
-    cells = _iter_cells(summary)
-    deltas = [
-        float(cell["delta_suite_score"])
-        for cell in cells
-        if cell.get("status") != "not_run" and cell.get("delta_suite_score") is not None
-    ]
-    max_abs_delta = max((abs(value) for value in deltas), default=0.0)
-
-    baseline = summary.get("baseline", {})
-    best_cell = summary.get("best_cell", {})
-    grid_x = padding
-    grid_y = padding
-
-    for row_index, row in enumerate(summary.get("matrix", [])):
-        for col_index, cell in enumerate(row.get("cells", [])):
-            x0 = grid_x + (col_index * cell_size)
-            y0 = grid_y + (row_index * cell_size)
-            delta = cell.get("delta_suite_score")
-            if delta is not None:
-                delta = float(delta)
-            color = _delta_color(delta, max_abs_delta)
-            _fill_rect(rgba, width, height, x0, y0, cell_size - 2, cell_size - 2, color)
-            _stroke_rect(rgba, width, height, x0, y0, cell_size - 1, cell_size - 1, _WHITE)
-            if (
-                cell.get("x_value") == baseline.get("x_value")
-                and cell.get("y_value") == baseline.get("y_value")
-            ):
-                _stroke_rect(rgba, width, height, x0 + 1, y0 + 1, cell_size - 4, cell_size - 4, _BASELINE_MARK, 2)
-            if cell.get("config_id") and cell.get("config_id") == best_cell.get("config_id"):
-                _stroke_rect(rgba, width, height, x0 + 4, y0 + 4, cell_size - 10, cell_size - 10, _BEST_MARK, 2)
-
-    legend_x = grid_x + (grid_width * cell_size) + padding
-    legend_y = grid_y
-    legend_height = grid_height * cell_size
-    for offset in range(legend_height):
-        ratio = 1.0 - (offset / max(1, legend_height - 1))
-        delta = ((ratio * 2.0) - 1.0) * max_abs_delta
-        color = _delta_color(delta, max_abs_delta)
-        _fill_rect(rgba, width, height, legend_x, legend_y + offset, legend_width, 1, color)
-    _stroke_rect(rgba, width, height, legend_x, legend_y, legend_width, legend_height, _WHITE)
-
-    metadata = {
-        "Title": title,
-        "Description": (
-            f"suite_id={summary.get('suite_id', '-')}; "
-            f"axes={summary.get('y_label', summary.get('y_axis', '-'))} x "
-            f"{summary.get('x_label', summary.get('x_axis', '-'))}"
-        ),
-        "Software": "Agent Eval Lab heat-map builder",
-    }
-    path.write_bytes(_encode_png(width=width, height=height, rgba=rgba, metadata=metadata))
-
-
+@lru_cache(maxsize=12)
 def _load_font(size: int, *, bold: bool = False) -> Any:
-    if not _PIL_AVAILABLE:  # pragma: no cover - protected by caller
-        raise RuntimeError("Pillow is not available.")
-
-    font_candidates = []
-    if bold:
-        font_candidates.extend(
-            [
-                Path("C:/Windows/Fonts/msjhbd.ttc"),
-                Path("C:/Windows/Fonts/msyhbd.ttc"),
-                Path("C:/Windows/Fonts/segoeuib.ttf"),
-                Path("C:/Windows/Fonts/arialbd.ttf"),
-                Path("C:/Windows/Fonts/calibrib.ttf"),
-                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-            ]
-        )
-    else:
-        font_candidates.extend(
-            [
-                Path("C:/Windows/Fonts/msjh.ttc"),
-                Path("C:/Windows/Fonts/msyh.ttc"),
-                Path("C:/Windows/Fonts/segoeui.ttf"),
-                Path("C:/Windows/Fonts/arial.ttf"),
-                Path("C:/Windows/Fonts/calibri.ttf"),
-                Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            ]
+    if ImageFont is None:
+        raise RuntimeError(
+            "產生雙語 PNG 需要 Pillow，請執行 pip install -r requirements.txt。\n"
+            "Pillow is required for bilingual PNGs. Run pip install -r requirements.txt."
         )
 
-    for candidate in font_candidates:
-        if candidate.exists():
-            return ImageFont.truetype(str(candidate), size=size)
+    windows_fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    noto_dir = Path("/usr/share/fonts/opentype/noto")
+    weight = "Bold" if bold else "Regular"
+    custom_font = os.environ.get("AGENT_EVAL_CJK_FONT")
+    candidates = [(custom_font, 0)] if custom_font else [
+        (windows_fonts / ("msjhbd.ttc" if bold else "msjh.ttc"), 0),
+        (windows_fonts / "msjh.ttc", 0),
+        (noto_dir / f"NotoSansCJK-{weight}.ttc", 3),
+        (noto_dir / "NotoSansCJK-Regular.ttc", 3),
+        ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
+        ("/System/Library/Fonts/PingFang.ttc", 0),
+    ]
+    for path, index in candidates:
+        try:
+            font = ImageFont.truetype(str(path), size, index=index)
+        except OSError:
+            continue
+        missing = bytes(font.getmask("\U0010ffff"))
+        if all(bytes(font.getmask(char)) != missing for char in "圖層評適"):
+            return font
 
-    try:
-        return ImageFont.truetype("arial.ttf", size=size)
-    except OSError:
-        return ImageFont.load_default()
+    raise RuntimeError(
+        "找不到支援繁體中文的字型。請安裝 Noto Sans CJK TC，或將 AGENT_EVAL_CJK_FONT 設為字型檔路徑。\n"
+        "No Traditional Chinese font found. Install Noto Sans CJK TC or set AGENT_EVAL_CJK_FONT to a font file."
+    )
 
 
-def _text_bbox(draw: Any, text: str, font: Any) -> tuple[int, int, int, int]:
-    return draw.multiline_textbbox((0, 0), text, font=font, spacing=4)
-
-
-def _text_size(draw: Any, text: str, font: Any) -> tuple[int, int]:
-    bbox = _text_bbox(draw, text, font)
-    return bbox[2] - bbox[0], bbox[3] - bbox[1]
-
-
-def _draw_centered_text(draw: Any, center_x: float, y: float, text: str, font: Any, fill: tuple[int, int, int, int]) -> None:
-    width, _ = _text_size(draw, text, font)
-    draw.text((center_x - (width / 2), y), text, font=font, fill=fill)
-
-
-def _draw_rotated_text(
-    image: Any,
-    *,
-    x: int,
-    y: int,
-    text: str,
+def _draw_pair(
+    draw: Any,
+    xy: tuple[float, float],
+    label: tuple[str, str],
     font: Any,
     fill: tuple[int, int, int, int],
-    angle: int,
-) -> None:
-    if not text:
-        return
-    scratch = Image.new("RGBA", (8, 8), (0, 0, 0, 0))
-    scratch_draw = ImageDraw.Draw(scratch)
-    bbox = _text_bbox(scratch_draw, text, font)
-    width = max(1, bbox[2] - bbox[0] + 8)
-    height = max(1, bbox[3] - bbox[1] + 8)
-    text_image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
-    text_draw = ImageDraw.Draw(text_image)
-    text_draw.multiline_text((4, 4), text, font=font, fill=fill, spacing=4)
-    rotated = text_image.rotate(angle, expand=True, resample=_BICUBIC)
-    image.alpha_composite(rotated, (x, y))
+    *,
+    max_width: int,
+    anchor: str = "lt",
+) -> int:
+    x, y = xy
+    line_height = font.size + 5
+    for index, line in enumerate(label):
+        line = " ".join(line.split())
+        line_font = font
+        width = draw.textlength(line, font=font)
+        if width > max_width:
+            line_font = font.font_variant(size=max(12, int(font.size * max_width / width)))
+            if draw.textlength(line, font=line_font) > max_width:
+                while line and draw.textlength(line + "…", font=line_font) > max_width:
+                    line = line[:-1]
+                line += "…"
+        draw.text((x, y + index * line_height), line, font=line_font, fill=fill, anchor=anchor)
+    return line_height * 2
 
 
 def _quantile(values: list[float], q: float) -> float:
@@ -453,16 +282,6 @@ def _tick_step(length: int, max_labels: int = 10) -> int:
     return max(1, math.ceil(length / max_labels))
 
 
-def _metric_line(prefix: str, value: Any, digits: int = 4, signed: bool = False) -> str:
-    if value is None or value == "":
-        return f"{prefix}-"
-    if isinstance(value, float):
-        if signed:
-            return f"{prefix}{value:+.{digits}f}"
-        return f"{prefix}{value:.{digits}f}"
-    return f"{prefix}{value}"
-
-
 def _channel_baseline_score(summary: dict[str, Any]) -> Any:
     baseline = summary.get("baseline", {})
     if not isinstance(baseline, dict):
@@ -490,26 +309,75 @@ def _channel_meta(summary: dict[str, Any]) -> dict[str, Any]:
     return meta if isinstance(meta, dict) else {}
 
 
-def _best_label(summary: dict[str, Any]) -> str:
+def _best_label(summary: dict[str, Any]) -> tuple[str, str]:
     best_cell = summary.get("best_cell", {})
     if not isinstance(best_cell, dict) or not best_cell:
-        return "Best: not available"
+        return "最佳格點：無資料", "Best cell: unavailable"
     coord = f"({best_cell.get('start_layer', best_cell.get('y_value', '-'))}, {best_cell.get('end_layer', best_cell.get('x_value', '-'))})"
     score = _format_metric(best_cell.get("suite_score_c"))
     delta = best_cell.get("delta_suite_score")
-    delta_part = f", Δ{delta:+.4f}" if isinstance(delta, float) else ""
-    return f"Best {coord}: {score}{delta_part}"
+    result = f"{coord}: {score}"
+    if isinstance(delta, (float, int)):
+        result += f", Δ{delta:+.4f}"
+    return f"最佳格點 {result}", f"Best cell {result}"
 
 
-def _baseline_label(summary: dict[str, Any]) -> str:
+def _baseline_label(summary: dict[str, Any]) -> tuple[str, str]:
     baseline = summary.get("baseline", {})
     if not isinstance(baseline, dict):
-        return "Baseline: not available"
+        return "基準：無資料", "Baseline: unavailable"
     score = _channel_baseline_score(summary)
     if baseline.get("x_value") is not None and baseline.get("y_value") is not None:
         coord = f"({baseline.get('start_layer', baseline.get('y_value', '-'))}, {baseline.get('end_layer', baseline.get('x_value', '-'))})"
-        return f"Baseline {coord}: {_format_metric(score)}"
-    return f"Baseline (no duplication): {_format_metric(score)}"
+        result = f"{coord}: {_format_metric(score)}"
+        return f"基準 {result}", f"Baseline {result}"
+    return f"基準（未複製）：{_format_metric(score)}", f"Baseline (no duplication): {_format_metric(score)}"
+
+
+_CHANNEL_NAMES = {
+    "combined": ("綜合分數", "Combined score"),
+    "probe_a": ("探針 A", "Probe A"),
+    "probe_b": ("探針 B", "Probe B"),
+}
+_TASK_NAMES = {
+    "deployment": ("部署", "Deployment"),
+    "handoff": ("交接", "Handoff"),
+    "operations": ("維運", "Operations"),
+    "math": ("數學計算", "Math Calculation"),
+    "logic": ("邏輯判斷與推理", "Logical Judgment and Reasoning"),
+}
+_PROBE_TRANSLATIONS = {
+    **{english: chinese for chinese, english in _TASK_NAMES.values()},
+    "Deployment Probe": "部署探針",
+    "Handoff Probe": "交接探針",
+}
+
+
+def _channel_name(channel_id: str, label: str | None = None) -> tuple[str, str]:
+    chinese, english = _CHANNEL_NAMES[channel_id]
+    if label and label not in (english, "Combined Delta"):
+        name = _PROBE_TRANSLATIONS.get(label, label)
+        return f"{chinese}（{name}）", f"{english} ({label})"
+    return chinese, english
+
+
+def _axis_name(summary: dict[str, Any], axis: str) -> tuple[str, str]:
+    key = summary.get(f"{axis}_axis")
+    label = summary.get(f"{axis}_label")
+    if key == "relayer.end_layer" or label == "End Layer (j)":
+        return "結束層 (j)", "End layer (j)"
+    if key == "relayer.start_layer" or label == "Start Layer (i)":
+        return "起始層 (i)", "Start layer (i)"
+    name = f" ({label or key})" if label or key else ""
+    return f"{axis.upper()} 軸{name}", f"{axis.upper()} axis{name}"
+
+
+_READING_GUIDE = [
+    ("橫軸為結束層 (j)，縱軸為起始層 (i)。", "X is the end layer (j); Y is the start layer (i)."),
+    ("灰色格點無效或未執行。", "Gray cells are invalid or were not run."),
+    ("紅色高於基準，藍色低於基準。", "Red scores above baseline; blue scores below it."),
+    ("黑圈標示基準格點，綠圈標示最佳格點。", "A black ring marks the baseline cell; green marks the best cell."),
+]
 
 
 def _cell_center(left: int, top: int, cell_size: int, col_index: int, row_index: int) -> tuple[int, int]:
@@ -534,117 +402,6 @@ def _draw_marker(draw: Any, *, cx: int, cy: int, radius: int, outline: tuple[int
     draw.ellipse(bounds, outline=outline, width=width, fill=fill)
 
 
-def _panel_title(summary: dict[str, Any]) -> str:
-    label = str(summary.get("channel_label") or "Combined Delta")
-    return f"{label} delta (clipped)"
-
-
-def _panel_subtitle(summary: dict[str, Any], suite_id: str) -> str:
-    meta = _channel_meta(summary)
-    task_type = meta.get("task_type")
-    if task_type:
-        return f"{suite_id} {task_type} - Difference from Baseline (Clipped)"
-    return f"{suite_id} - Difference from Baseline (Clipped)"
-
-
-def _draw_legend_box(
-    draw: Any,
-    *,
-    box: tuple[int, int, int, int],
-    summary: dict[str, Any],
-    clip_limit: float,
-    small_font: Any,
-) -> None:
-    left, top, right, bottom = box
-    draw.rounded_rectangle(box, radius=16, fill=(255, 255, 255, 220), outline=_BORDER, width=2)
-    baseline_text = _baseline_label(summary)
-    best_text = _best_label(summary)
-    clip_text = f"Clipped at ±{clip_limit:.4f}"
-
-    icon_y = top + 20
-    _draw_marker(draw, cx=left + 18, cy=icon_y + 2, radius=7, outline=_BASELINE_MARK, width=2)
-    draw.text((left + 34, icon_y - 8), baseline_text, font=small_font, fill=_TEXT_PRIMARY)
-
-    icon_y += 28
-    _draw_marker(draw, cx=left + 18, cy=icon_y + 2, radius=7, outline=_BEST_MARK, width=3)
-    draw.text((left + 34, icon_y - 8), best_text, font=small_font, fill=_TEXT_PRIMARY)
-
-    draw.text((left + 16, bottom - 28), clip_text, font=small_font, fill=_TEXT_MUTED)
-
-
-def _draw_colorbar(
-    draw: Any,
-    *,
-    x: int,
-    y: int,
-    width: int,
-    height: int,
-    limit: float,
-    small_font: Any,
-) -> None:
-    for offset in range(height):
-        ratio = 1.0 - (offset / max(1, height - 1))
-        delta = ((ratio * 2.0) - 1.0) * limit
-        color = _delta_color(delta, limit)
-        draw.rectangle((x, y + offset, x + width, y + offset), fill=color)
-
-    draw.rectangle((x, y, x + width, y + height), outline=_BORDER, width=1)
-    draw.text((x + width + 10, y - 8), f"+{limit:.4f}", font=small_font, fill=_TEXT_MUTED)
-    draw.text((x + width + 10, y + (height / 2) - 8), "0.0000", font=small_font, fill=_TEXT_MUTED)
-    draw.text((x + width + 10, y + height - 18), f"-{limit:.4f}", font=small_font, fill=_TEXT_MUTED)
-    draw.text((x - 8, y + height + 12), "Score delta vs baseline", font=small_font, fill=_TEXT_MUTED)
-
-
-def _draw_axis_ticks(
-    image: Any,
-    draw: Any,
-    *,
-    plot_left: int,
-    plot_top: int,
-    plot_width: int,
-    plot_height: int,
-    cell_size: int,
-    summary: dict[str, Any],
-    axis_font: Any,
-) -> None:
-    x_values = list(summary.get("x_values", []))
-    y_values = list(summary.get("y_values", []))
-
-    x_step = _tick_step(len(x_values))
-    for idx, value in enumerate(x_values):
-        if idx % x_step != 0 and idx != len(x_values) - 1:
-            continue
-        cx, _ = _cell_center(plot_left, plot_top, cell_size, idx, 0)
-        label = str(value)
-        label_width, label_height = _text_size(draw, label, axis_font)
-        draw.text((cx - (label_width / 2), plot_top + plot_height + 14), label, font=axis_font, fill=_TEXT_MUTED)
-        draw.line((cx, plot_top + plot_height + 2, cx, plot_top + plot_height + 10), fill=_BORDER, width=1)
-
-    y_step = _tick_step(len(y_values))
-    for idx, value in enumerate(y_values):
-        if idx % y_step != 0 and idx != len(y_values) - 1:
-            continue
-        _, cy = _cell_center(plot_left, plot_top, cell_size, 0, idx)
-        label = str(value)
-        label_width, label_height = _text_size(draw, label, axis_font)
-        draw.text((plot_left - label_width - 16, cy - (label_height / 2)), label, font=axis_font, fill=_TEXT_MUTED)
-        draw.line((plot_left - 10, cy, plot_left - 2, cy), fill=_BORDER, width=1)
-
-    axis_label_font = _load_font(19, bold=True)
-    x_label = str(summary.get("x_label") or summary.get("x_axis") or "x")
-    y_label = str(summary.get("y_label") or summary.get("y_axis") or "y")
-    _draw_centered_text(draw, plot_left + (plot_width / 2), plot_top + plot_height + 46, x_label, axis_label_font, _TEXT_PRIMARY)
-    _draw_rotated_text(
-        image,
-        x=plot_left - 74,
-        y=plot_top + int((plot_height / 2) + 48),
-        text=y_label,
-        font=axis_label_font,
-        fill=_TEXT_PRIMARY,
-        angle=90,
-    )
-
-
 def _draw_heatmap_grid(
     draw: Any,
     *,
@@ -657,13 +414,14 @@ def _draw_heatmap_grid(
     rows = list(summary.get("matrix", []))
     plot_width = max(1, len(summary.get("x_values", []))) * cell_size
     plot_height = max(1, len(summary.get("y_values", []))) * cell_size
-    draw.rectangle((plot_left, plot_top, plot_left + plot_width, plot_top + plot_height), fill=(244, 243, 240, 255), outline=_BORDER, width=2)
+    draw.rectangle((plot_left, plot_top, plot_left + plot_width, plot_top + plot_height),
+                   fill=_INVALID_FILL, outline=_BORDER, width=2)
 
     for row_index, row in enumerate(rows):
         for col_index, cell in enumerate(row.get("cells", [])):
             x0 = plot_left + (col_index * cell_size)
             y0 = plot_top + (row_index * cell_size)
-            delta = cell.get("delta_suite_score")
+            delta = cell.get("delta_suite_score") if cell.get("status") != "not_run" else None
             if delta is not None:
                 delta = float(delta)
             fill = _delta_color(delta, limit)
@@ -678,269 +436,172 @@ def _draw_heatmap_grid(
 
 
 def _draw_panel(
-    image: Any,
     draw: Any,
     *,
     bounds: tuple[int, int, int, int],
     summary: dict[str, Any],
-    suite_id: str,
 ) -> None:
     left, top, right, bottom = bounds
     draw.rounded_rectangle(bounds, radius=28, fill=_PANEL_BG, outline=_BORDER, width=2)
 
-    title_font = _load_font(36, bold=True)
-    subtitle_font = _load_font(22)
-    small_font = _load_font(18)
-    axis_font = _load_font(17)
+    channel_id = summary.get("channel_id", "combined")
+    chinese, english = _channel_name(channel_id, summary.get("channel_label"))
+    _draw_pair(draw, (left + 26, top + 20), (chinese, english), _load_font(30, bold=True),
+               _TEXT_PRIMARY, max_width=right - left - 52)
+    _draw_pair(draw, (left + 26, top + 96), ("與基準的分數差（色階截斷）", "Score delta vs. baseline (color scale clipped)"),
+               _load_font(18), _TEXT_MUTED, max_width=right - left - 52)
 
-    title = _panel_title(summary)
-    subtitle = _panel_subtitle(summary, suite_id)
-    draw.text((left + 26, top + 20), title, font=title_font, fill=_TEXT_PRIMARY)
-    draw.text((left + 26, top + 64), subtitle, font=subtitle_font, fill=_TEXT_MUTED)
-
-    header_height = 122
-    available_width = right - left - 52
-    available_height = bottom - top - header_height - 38
-
-    legend_width = min(340, int(available_width * 0.36))
-    colorbar_width = 28
-    colorbar_gap = 20
-    plot_gap = 24
-    rows = max(1, len(summary.get("y_values", [])))
-    cols = max(1, len(summary.get("x_values", [])))
-
-    plot_available_width = available_width - legend_width - plot_gap - colorbar_width - colorbar_gap - 18
-    plot_available_height = available_height - 110
-    cell_size = max(10, min(int(plot_available_width / cols), int(plot_available_height / rows)))
-    plot_width = cols * cell_size
-    plot_height = rows * cell_size
-
-    plot_left = left + 74
-    plot_top = top + header_height
+    legend_left = right - 316
+    plot_left = left + 166
+    plot_top = top + 153
+    x_values = summary.get("x_values", [])
+    y_values = summary.get("y_values", [])
+    cols = max(1, len(x_values))
+    rows = max(1, len(y_values))
+    cell_size = max(1, min((legend_left - plot_left - 24) // cols, (bottom - plot_top - 98) // rows))
     limit = _clipped_limit(summary)
     plot_width, plot_height = _draw_heatmap_grid(
-        draw,
-        summary=summary,
-        plot_left=plot_left,
-        plot_top=plot_top,
-        cell_size=cell_size,
-        limit=limit,
+        draw, summary=summary, plot_left=plot_left, plot_top=plot_top, cell_size=cell_size, limit=limit,
     )
+    plot_bottom = plot_top + plot_height
 
-    baseline = summary.get("baseline", {})
-    if isinstance(baseline, dict):
-        baseline_col, baseline_row = _marker_index(summary, baseline)
-        if baseline_col is not None and baseline_row is not None:
-            cx, cy = _cell_center(plot_left, plot_top, cell_size, baseline_col, baseline_row)
-            _draw_marker(draw, cx=cx, cy=cy, radius=max(5, int(cell_size * 0.22)), outline=_BASELINE_MARK, width=3)
+    for key, color, ring_width in (("baseline", _BASELINE_MARK, 3), ("best_cell", _BEST_MARK, 4)):
+        marker = summary.get(key)
+        if isinstance(marker, dict):
+            col, row = _marker_index(summary, marker)
+            if col is not None and row is not None:
+                cx, cy = _cell_center(plot_left, plot_top, cell_size, col, row)
+                _draw_marker(draw, cx=cx, cy=cy, radius=max(2, int(cell_size * 0.24)), outline=color, width=ring_width)
 
-    best_cell = summary.get("best_cell", {})
-    if isinstance(best_cell, dict):
-        best_col, best_row = _marker_index(summary, best_cell)
-        if best_col is not None and best_row is not None:
-            cx, cy = _cell_center(plot_left, plot_top, cell_size, best_col, best_row)
-            _draw_marker(draw, cx=cx, cy=cy, radius=max(6, int(cell_size * 0.24)), outline=_BEST_MARK, width=4)
+    tick_font = _load_font(16)
+    for index in range(0, len(x_values), _tick_step(len(x_values))):
+        cx, _ = _cell_center(plot_left, plot_top, cell_size, index, 0)
+        draw.line((cx, plot_bottom + 2, cx, plot_bottom + 10), fill=_BORDER, width=1)
+        draw.text((cx, plot_bottom + 14), str(x_values[index]), font=tick_font, fill=_TEXT_MUTED, anchor="mt")
+    for index in range(0, len(y_values), _tick_step(len(y_values))):
+        _, cy = _cell_center(plot_left, plot_top, cell_size, 0, index)
+        draw.line((plot_left - 10, cy, plot_left - 2, cy), fill=_BORDER, width=1)
+        draw.text((plot_left - 15, cy), str(y_values[index]), font=tick_font, fill=_TEXT_MUTED, anchor="rm")
 
-    _draw_axis_ticks(
-        image,
-        draw,
-        plot_left=plot_left,
-        plot_top=plot_top,
-        plot_width=plot_width,
-        plot_height=plot_height,
-        cell_size=cell_size,
-        summary=summary,
-        axis_font=axis_font,
-    )
+    axis_font = _load_font(18, bold=True)
+    _draw_pair(draw, (plot_left + plot_width / 2, plot_bottom + 46), _axis_name(summary, "x"), axis_font,
+               _TEXT_PRIMARY, max_width=legend_left - plot_left - 12, anchor="mt")
+    _draw_pair(draw, (left + 18, plot_top + max(0, (plot_height - 46) / 2)), _axis_name(summary, "y"), axis_font,
+               _TEXT_PRIMARY, max_width=105)
 
-    legend_left = plot_left + plot_width + 24
-    legend_top = top + 118
-    legend_right = right - 22
-    legend_bottom = legend_top + 92
-    _draw_legend_box(
-        draw,
-        box=(legend_left, legend_top, legend_right, legend_bottom),
-        summary=summary,
-        clip_limit=limit,
-        small_font=small_font,
-    )
+    small_font = _load_font(16)
+    legend_top = top + 144
+    legend_bottom = legend_top + 158
+    draw.rounded_rectangle((legend_left, legend_top, right - 22, legend_bottom), radius=16,
+                           fill=(255, 255, 255, 255), outline=_BORDER, width=2)
+    for offset, color, label in (
+        (12, _BASELINE_MARK, _baseline_label(summary)),
+        (61, _BEST_MARK, _best_label(summary)),
+    ):
+        _draw_marker(draw, cx=legend_left + 17, cy=legend_top + offset + 16, radius=7, outline=color, width=2)
+        _draw_pair(draw, (legend_left + 32, legend_top + offset), label, small_font, _TEXT_PRIMARY, max_width=248)
+    _draw_pair(draw, (legend_left + 14, legend_top + 110), (f"截斷門檻：±{limit:.4f}", f"Clipped at ±{limit:.4f}"),
+               small_font, _TEXT_MUTED, max_width=260)
 
-    colorbar_x = legend_left + 20
-    colorbar_y = legend_bottom + 26
-    colorbar_height = max(200, min(420, plot_height - 30))
-    _draw_colorbar(
-        draw,
-        x=colorbar_x,
-        y=colorbar_y,
-        width=colorbar_width,
-        height=colorbar_height,
-        limit=limit,
-        small_font=small_font,
-    )
+    colorbar_x = legend_left + 18
+    colorbar_y = legend_bottom + 20
+    colorbar_height = min(190, max(126, plot_height))
+    for offset in range(colorbar_height):
+        delta = (1.0 - 2.0 * offset / (colorbar_height - 1)) * limit
+        draw.line((colorbar_x, colorbar_y + offset, colorbar_x + 27, colorbar_y + offset), fill=_delta_color(delta, limit))
+    draw.rectangle((colorbar_x, colorbar_y, colorbar_x + 27, colorbar_y + colorbar_height), outline=_BORDER)
+    for offset, label in ((0, f"+{limit:.4f}"), (colorbar_height / 2, "0.0000"), (colorbar_height, f"-{limit:.4f}")):
+        draw.text((colorbar_x + 38, colorbar_y + offset), label, font=small_font, fill=_TEXT_MUTED, anchor="lm")
 
+    _draw_pair(draw, (colorbar_x, colorbar_y + colorbar_height + 11), ("相對基準的分數差", "Score delta vs. baseline"),
+               small_font, _TEXT_MUTED, max_width=260)
     meta = _channel_meta(summary)
     if meta:
-        seeds = meta.get("seeds", [])
-        meta_line = f"Task: {meta.get('task_type', '-')} | Seeds: {', '.join(str(seed) for seed in seeds) if seeds else '-'}"
-        draw.text((legend_left, colorbar_y + colorbar_height + 54), meta_line, font=small_font, fill=_TEXT_MUTED)
+        task = meta.get("task_type", "-")
+        task_zh, task_en = _TASK_NAMES.get(task, (task, task))
+        seeds = ", ".join(map(str, meta.get("seeds") or [])) or "-"
+        _draw_pair(draw, (colorbar_x, colorbar_y + colorbar_height + 62),
+                   (f"任務：{task_zh}｜種子：{seeds}", f"Task: {task_en} | Seeds: {seeds}"),
+                   small_font, _TEXT_MUTED, max_width=260)
 
 
 def _draw_info_box(
     draw: Any,
     *,
     box: tuple[int, int, int, int],
-    title: str,
-    body_lines: list[str],
+    title: tuple[str, str],
+    body: list[tuple[str, str]],
 ) -> None:
-    left, top, right, bottom = box
+    left, top, right, _ = box
     draw.rounded_rectangle(box, radius=24, fill=_PANEL_BG, outline=_BORDER, width=2)
-    title_font = _load_font(24, bold=True)
-    body_font = _load_font(19)
-    draw.text((left + 22, top + 18), title, font=title_font, fill=_TEXT_PRIMARY)
-    draw.multiline_text((left + 22, top + 58), "\n".join(body_lines), font=body_font, fill=_TEXT_MUTED, spacing=8)
+    max_width = right - left - 44
+    title_height = _draw_pair(draw, (left + 22, top + 18), title, _load_font(24, bold=True),
+                              _TEXT_PRIMARY, max_width=max_width)
+    y = top + 24 + title_height
+    for label in body:
+        y += _draw_pair(draw, (left + 22, y), label, _load_font(18), _TEXT_MUTED, max_width=max_width) + 4
 
 
-def _write_annotated_single_panel_png(path: Path, summary: dict[str, Any], *, suite_id: str, figure_title: str) -> None:
-    if not _PIL_AVAILABLE:
-        _write_heatmap_png_fallback(path, {**summary, "suite_id": suite_id}, title=figure_title)
-        return
-
-    width = 1220
-    height = 980
-    image = Image.new("RGBA", (width, height), _FIG_BG)
-    draw = ImageDraw.Draw(image)
-
-    title_font = _load_font(42, bold=True)
-    subtitle_font = _load_font(21)
-
-    _draw_centered_text(draw, width / 2, 26, figure_title, title_font, _TEXT_PRIMARY)
-    subtitle = "Annotated heat map | clearer labels, markers, and clipped delta legend"
-    _draw_centered_text(draw, width / 2, 78, subtitle, subtitle_font, _TEXT_MUTED)
-
-    _draw_panel(
-        image,
-        draw,
-        bounds=(46, 128, width - 46, height - 220),
-        summary=summary,
-        suite_id=suite_id,
-    )
-
-    body_lines = [
-        "x = End Layer (j): duplicated block end coordinate.",
-        "y = Start Layer (i): duplicated block start coordinate.",
-        "Gray cells are invalid or not run. Red beats baseline. Blue trails baseline.",
-        "Black ring = baseline reference when a baseline coordinate exists. Green ring = best cell.",
-    ]
-    _draw_info_box(
-        draw,
-        box=(46, height - 178, width - 46, height - 38),
-        title="How To Read / 圖怎麼看",
-        body_lines=body_lines,
-    )
-
-    image.save(path, format="PNG")
-
-
-def _write_overview_heatmap_png(
+def _write_heatmap_png(
     path: Path,
     *,
     suite_id: str,
     summary: dict[str, Any],
     base_config_id: str,
+    channel_id: str | None = None,
 ) -> None:
-    if not _PIL_AVAILABLE:
-        combined_summary = _channel_projection(summary, "combined")
-        _write_heatmap_png_fallback(path, {**combined_summary, "suite_id": suite_id}, title=f"Heat Map | {base_config_id} | {suite_id}")
-        return
+    channels = summary.get("channels") or {}
+    if channel_id:
+        panel_ids = [channel_id]
+        title = ("分項熱圖", "Channel Heat Map")
+    else:
+        panel_ids = [name for name in ("probe_a", "probe_b") if name in channels] or ["combined"]
+        title = ("熱圖總覽", "Heat Map Overview")
 
-    channels = summary.get("channels", {})
-    projected_panels = []
-    if isinstance(channels, dict) and "probe_a" in channels:
-        projected_panels.append(_channel_projection(summary, "probe_a"))
-    if isinstance(channels, dict) and "probe_b" in channels:
-        projected_panels.append(_channel_projection(summary, "probe_b"))
-    if not projected_panels:
-        projected_panels.append(_channel_projection(summary, "combined"))
-
-    panel_count = len(projected_panels)
-    panel_width = 820 if panel_count > 1 else 980
-    panel_gap = 34
-    margin_x = 44
-    width = (margin_x * 2) + (panel_width * panel_count) + (panel_gap * max(0, panel_count - 1))
-    height = 1120
+    panel_width = 870 if len(panel_ids) > 1 else 1050
+    margin, gap = 42, 30
+    width = 2 * margin + len(panel_ids) * panel_width + (len(panel_ids) - 1) * gap
+    footer_top = 880
+    height = footer_top + 328
     image = Image.new("RGBA", (width, height), _FIG_BG)
     draw = ImageDraw.Draw(image)
 
-    title_font = _load_font(50, bold=True)
-    subtitle_font = _load_font(24)
-    meta_font = _load_font(20)
+    _draw_pair(draw, (width / 2, 22), title, _load_font(34, bold=True), _TEXT_PRIMARY,
+               max_width=width - 2 * margin, anchor="mt")
+    _draw_pair(draw, (width / 2, 105),
+               (f"設定：{base_config_id}｜測試組：{suite_id}", f"Config: {base_config_id} | Suite: {suite_id}"),
+               _load_font(19), _TEXT_MUTED, max_width=width - 2 * margin, anchor="mt")
 
-    _draw_centered_text(draw, width / 2, 20, base_config_id, title_font, _TEXT_PRIMARY)
-    subtitle = "RYS-style probe heat map | Difference from Baseline (Clipped)"
-    _draw_centered_text(draw, width / 2, 78, subtitle, subtitle_font, _TEXT_MUTED)
+    for index, name in enumerate(panel_ids):
+        left = margin + index * (panel_width + gap)
+        projected = _channel_projection(summary, name)
+        _draw_panel(draw, bounds=(left, 169, left + panel_width, 850), summary=projected)
 
-    scan = summary.get("scan", {}) if isinstance(summary.get("scan"), dict) else {}
-    meta_text = (
-        f"Suite {suite_id} | i = {scan.get('start_layer_min', '-')}..{scan.get('end_layer_max', '-')} | "
-        f"block length = {scan.get('min_block_len', '-')}..{scan.get('max_block_len', '-')} | "
-        f"repeat = {summary.get('repeat_count', '-')}"
-    )
-    _draw_centered_text(draw, width / 2, 112, meta_text, meta_font, _TEXT_MUTED)
+    guide = [*_READING_GUIDE]
+    if _axis_name(summary, "x")[1] != "End layer (j)" or _axis_name(summary, "y")[1] != "Start layer (i)":
+        guide.pop(0)
+    _draw_info_box(draw, box=(margin, footer_top, (width - gap) // 2, height - 28),
+                   title=("圖表解讀", "How to Read"), body=guide)
 
-    panel_top = 158
-    panel_bottom = 840
-    for index, projected in enumerate(projected_panels):
-        left = margin_x + (index * (panel_width + panel_gap))
-        _draw_panel(
-            image,
-            draw,
-            bounds=(left, panel_top, left + panel_width, panel_bottom),
-            summary=projected,
-            suite_id=suite_id,
-        )
-
-    best_cell = summary.get("best_cell", {})
-    best_coord = (
-        f"({best_cell.get('start_layer', best_cell.get('y_value', '-'))}, "
-        f"{best_cell.get('end_layer', best_cell.get('x_value', '-'))})"
-        if isinstance(best_cell, dict) and best_cell
-        else "-"
-    )
-    bottom_top = 874
-    half_gap = 18
-    left_box = (margin_x, bottom_top, int((width / 2) - half_gap), height - 34)
-    right_box = (int((width / 2) + half_gap), bottom_top, width - margin_x, height - 34)
-
-    probe_a = summary.get("probe_a", {}) if isinstance(summary.get("probe_a"), dict) else {}
-    probe_b = summary.get("probe_b", {}) if isinstance(summary.get("probe_b"), dict) else {}
-    how_to_read = [
-        "x = End Layer (j): duplicated block end coordinate.",
-        "y = Start Layer (i): duplicated block start coordinate.",
-        "Gray cells are invalid or not run. Red is better than baseline. Blue is worse.",
-        "Green ring marks the best cell for that probe. Colors are clipped for readability.",
-    ]
+    scan = summary.get("scan") or {}
+    start = scan.get("start_layer_min", "-")
+    end = scan.get("end_layer_max", "-")
+    block_min = scan.get("min_block_len", "-")
+    block_max = scan.get("max_block_len", "-")
+    repeats = summary.get("repeat_count", "-")
+    combined = _channel_projection(summary, channel_id or "combined")
     _draw_info_box(
         draw,
-        box=left_box,
-        title="How To Read / 圖怎麼看",
-        body_lines=how_to_read,
+        box=((width + gap) // 2, footer_top, width - margin, height - 28),
+        title=("掃描摘要", "Scan Summary"),
+        body=[
+            (f"層範圍：{start} 至 {end}", f"Layer range: {start} to {end}"),
+            (f"區塊長度：{block_min} 至 {block_max}｜重複次數：{repeats}",
+             f"Block length: {block_min} to {block_max} | Repeats: {repeats}"),
+            _baseline_label(combined),
+            _best_label(combined),
+        ],
     )
-
-    summary_lines = [
-        _metric_line("Baseline combined score: ", summary.get("baseline", {}).get("combined", {}).get("suite_score") if isinstance(summary.get("baseline", {}).get("combined", {}), dict) else summary.get("baseline", {}).get("suite_score_c")),
-        _metric_line("Best combined score: ", best_cell.get("combined", {}).get("suite_score") if isinstance(best_cell.get("combined", {}), dict) else best_cell.get("suite_score_c")),
-        _metric_line("Best combined delta: ", best_cell.get("combined", {}).get("delta_suite_score") if isinstance(best_cell.get("combined", {}), dict) else best_cell.get("delta_suite_score"), signed=True),
-        f"Best cell (i, j): {best_coord}",
-        f"Probe A: {probe_a.get('label', 'Probe A')} | {probe_a.get('task_type', '-')}",
-        f"Probe B: {probe_b.get('label', 'Probe B')} | {probe_b.get('task_type', '-')}",
-    ]
-    _draw_info_box(
-        draw,
-        box=right_box,
-        title="Scan Summary / 掃描摘要",
-        body_lines=summary_lines,
-    )
-
     image.save(path, format="PNG")
 
 
@@ -951,149 +612,78 @@ def _write_heat_map_readme(
     summary: dict[str, Any],
     manifest: dict[str, Any],
 ) -> None:
-    best_cell = summary.get("best_cell", {}) if isinstance(summary.get("best_cell"), dict) else {}
-    probe_a = summary.get("probe_a", {}) if isinstance(summary.get("probe_a"), dict) else {}
-    probe_b = summary.get("probe_b", {}) if isinstance(summary.get("probe_b"), dict) else {}
-    scan = summary.get("scan", {}) if isinstance(summary.get("scan"), dict) else {}
-    channels = manifest.get("channel_artifacts", {}) if isinstance(manifest.get("channel_artifacts"), dict) else {}
+    best_cell = summary.get("best_cell") or {}
+    combined = best_cell.get("combined") or {}
+    delta = _format_metric(combined.get("delta_suite_score", best_cell.get("delta_suite_score")))
+    start_layer = best_cell.get("start_layer", best_cell.get("y_value", "-"))
+    end_layer = best_cell.get("end_layer", best_cell.get("x_value", "-"))
+    coordinate = f"`i={start_layer}, j={end_layer}`"
+    scan = summary.get("scan") or {}
+    channels = manifest["channel_artifacts"]
 
-    best_combined_delta = _format_metric(
-        best_cell.get("combined", {}).get("delta_suite_score")
-        if isinstance(best_cell.get("combined", {}), dict)
-        else best_cell.get("delta_suite_score")
-    )
-    lines = [f"# Heat Map Report / 熱圖報告: {suite_id}", "", "## TL;DR / 快速摘要", ""]
-    _append_bilingual(
-        lines,
-        "Open `heatmap.png` first. It is the side-by-side overview for Probe A and Probe B.",
-        "先看 `heatmap.png`，它是 Probe A 和 Probe B 的左右對照總覽圖。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"Best cell is `i={best_cell.get('start_layer', best_cell.get('y_value', '-'))}, j={best_cell.get('end_layer', best_cell.get('x_value', '-'))}` with combined delta `{best_combined_delta}`.",
-        f"最佳 cell 是 `i={best_cell.get('start_layer', best_cell.get('y_value', '-'))}, j={best_cell.get('end_layer', best_cell.get('x_value', '-'))}`，combined delta 為 `{best_combined_delta}`。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "`summary.json` contains the full machine-readable matrix, channels, baseline, and top candidates.",
-        "`summary.json` 內含完整可機讀矩陣、channels、baseline 與 top candidates。",
-        bullet=True,
-    )
-    lines.extend(["", "## Quick Start / 先看哪裡", ""])
-    _append_bilingual(
-        lines,
-        "`heatmap.png`: side-by-side overview for Probe A and Probe B. This is the best first stop.",
-        "`heatmap.png`：Probe A 與 Probe B 的左右對照總覽，最建議先看這張。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "`combined/heatmap.png`: annotated single-panel view for the combined score.",
-        "`combined/heatmap.png`：combined score 的單張詳解圖。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"`probe_a/heatmap.png`: annotated single-panel view for `{probe_a.get('label', 'Probe A')}`.",
-        f"`probe_a/heatmap.png`：`{probe_a.get('label', 'Probe A')}` 的單張詳解圖。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"`probe_b/heatmap.png`: annotated single-panel view for `{probe_b.get('label', 'Probe B')}`.",
-        f"`probe_b/heatmap.png`：`{probe_b.get('label', 'Probe B')}` 的單張詳解圖。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "`summary.json`: full machine-readable result, including baseline, best cell, top candidates, matrix, and channels.",
-        "`summary.json`：完整機器可讀結果，含 baseline、best cell、top candidates、matrix 與 channels。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "`top_candidates.csv`: quick table of the strongest cells.",
-        "`top_candidates.csv`：強勢 cells 的快速表格。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "`cells.csv`: all scanned cells in flat-table form.",
-        "`cells.csv`：所有掃描過的 cells 平面表格。",
-        bullet=True,
-    )
-    lines.extend(["", "## Scan Setup / 掃描設定", ""])
-    _append_bilingual(lines, f"Heat-map type: `{summary.get('heat_map_type', '-')}`", f"熱圖類型：`{summary.get('heat_map_type', '-')}`", bullet=True)
-    _append_bilingual(
-        lines,
-        f"Start layer range: `{scan.get('start_layer_min', '-')}` to `{scan.get('end_layer_max', '-')}`",
-        f"起始 layer 範圍：`{scan.get('start_layer_min', '-')}` 到 `{scan.get('end_layer_max', '-')}`",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"Block length range: `{scan.get('min_block_len', '-')}` to `{scan.get('max_block_len', '-')}`",
-        f"區塊長度範圍：`{scan.get('min_block_len', '-')}` 到 `{scan.get('max_block_len', '-')}`",
-        bullet=True,
-    )
-    _append_bilingual(lines, f"Repeat count: `{summary.get('repeat_count', '-')}`", f"重複次數：`{summary.get('repeat_count', '-')}`", bullet=True)
-    _append_bilingual(lines, f"Cell count: `{summary.get('cell_count', '-')}`", f"Cell 數量：`{summary.get('cell_count', '-')}`", bullet=True)
-    _append_bilingual(
-        lines,
-        f"Probe A: `{probe_a.get('label', 'Probe A')}` / `{probe_a.get('task_type', '-')}` / seeds `{probe_a.get('seeds', [])}`",
-        f"Probe A：`{probe_a.get('label', 'Probe A')}` / `{probe_a.get('task_type', '-')}` / seeds `{probe_a.get('seeds', [])}`",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        f"Probe B: `{probe_b.get('label', 'Probe B')}` / `{probe_b.get('task_type', '-')}` / seeds `{probe_b.get('seeds', [])}`",
-        f"Probe B：`{probe_b.get('label', 'Probe B')}` / `{probe_b.get('task_type', '-')}` / seeds `{probe_b.get('seeds', [])}`",
-        bullet=True,
-    )
-    lines.extend(["", "## Coordinates / 座標怎麼看", ""])
-    _append_bilingual(
-        lines,
-        "`x = End Layer (j)`: the end coordinate of the duplicated layer window.",
-        "`x = End Layer (j)`：duplicated layer window 的結束座標。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "`y = Start Layer (i)`: the start coordinate of the duplicated layer window.",
-        "`y = Start Layer (i)`：duplicated layer window 的起始座標。",
-        bullet=True,
-    )
-    _append_bilingual(
-        lines,
-        "One cell stands for duplicating the block from `i..j` once per `repeat_count`.",
-        "每一個 cell 代表把 `i..j` 這段 block 依 `repeat_count` 重複插入。",
-        bullet=True,
-    )
-    _append_bilingual(lines, "`block_len = j - i + 1`.", "`block_len = j - i + 1`。", bullet=True)
-    _append_bilingual(lines, "Gray cells are invalid or were not run.", "灰色 cells 代表無效或未執行。", bullet=True)
-    lines.extend(["", "## Result Interpretation / 結果怎麼解讀", ""])
-    _append_bilingual(lines, "Red means the score is better than baseline. Blue means it is worse.", "紅色代表比 baseline 更好，藍色代表比 baseline 更差。", bullet=True)
-    _append_bilingual(lines, "Color is clipped for readability, so extreme outliers do not wash out the whole plot.", "顏色做過 clipping，避免極端值把整張圖的對比洗掉。", bullet=True)
-    _append_bilingual(lines, "Black ring marks the baseline location when a baseline coordinate exists.", "黑色圓圈代表 baseline 位置；前提是 baseline 本身有座標。", bullet=True)
-    _append_bilingual(lines, "Green ring marks the best cell for that probe or channel.", "綠色圓圈代表該 probe 或 channel 的最佳 cell。", bullet=True)
-    _append_bilingual(
-        lines,
-        f"Best cell: `i={best_cell.get('start_layer', best_cell.get('y_value', '-'))}, j={best_cell.get('end_layer', best_cell.get('x_value', '-'))}`",
-        f"最佳 cell：`i={best_cell.get('start_layer', best_cell.get('y_value', '-'))}, j={best_cell.get('end_layer', best_cell.get('x_value', '-'))}`",
-        bullet=True,
-    )
-    _append_bilingual(lines, f"Best combined delta: `{best_combined_delta}`", f"最佳 combined delta：`{best_combined_delta}`", bullet=True)
+    lines: list[str] = []
+    section(lines, f"熱圖報告 · {suite_id}", f"Heat Map Report · {suite_id}", title=True)
+    section(lines, "快速摘要", "Quick Summary")
+    bullet(lines, "先看 `heatmap.png` 掌握掃描結果。", "Open `heatmap.png` for the scan overview.")
+    bullet(lines, f"最佳格點為 {coordinate}，綜合分數差為 `{delta}`。",
+           f"The best cell is {coordinate} with a combined score delta of `{delta}`.")
 
-    if channels:
-        lines.extend(["", "## File Map / 檔案索引", ""])
-        _append_bilingual(lines, f"Overview PNG: `{manifest.get('png_path', '-')}`", f"總覽 PNG：`{manifest.get('png_path', '-')}`", bullet=True)
-        _append_bilingual(lines, f"Summary JSON: `{manifest.get('summary_path', '-')}`", f"摘要 JSON：`{manifest.get('summary_path', '-')}`", bullet=True)
-        _append_bilingual(lines, f"Top candidates CSV: `{manifest.get('top_candidates_csv_path', '-')}`", f"Top candidates CSV：`{manifest.get('top_candidates_csv_path', '-')}`", bullet=True)
-        _append_bilingual(lines, f"Combined channel PNG: `{channels.get('combined', {}).get('png_path', '-')}`", f"Combined channel PNG：`{channels.get('combined', {}).get('png_path', '-')}`", bullet=True)
-        _append_bilingual(lines, f"Probe A channel PNG: `{channels.get('probe_a', {}).get('png_path', '-')}`", f"Probe A channel PNG：`{channels.get('probe_a', {}).get('png_path', '-')}`", bullet=True)
-        _append_bilingual(lines, f"Probe B channel PNG: `{channels.get('probe_b', {}).get('png_path', '-')}`", f"Probe B channel PNG：`{channels.get('probe_b', {}).get('png_path', '-')}`", bullet=True)
+    section(lines, "先看哪裡", "Quick Start")
+    for channel_id in channels:
+        chinese, english = _CHANNEL_NAMES[channel_id]
+        filename = f"`{channel_id}/heatmap.png`"
+        bullet(lines, f"{filename}：{chinese}分項熱圖。", f"{filename}: Annotated heat map for {english}.")
+    bullet(lines, "`summary.json`：基準、最佳格點、前幾名候選、矩陣與各分項結果。",
+           "`summary.json`: Baseline, best cell, top candidates, matrix, and channel results.")
+    bullet(lines, "`top_candidates.csv`：排名最高的格點。", "`top_candidates.csv`: Highest-ranked cells.")
+    bullet(lines, "`cells.csv`：所有掃描格點。", "`cells.csv`: All scanned cells.")
+
+    section(lines, "掃描設定", "Scan Setup")
+    heatmap_type = summary.get("heat_map_type", "-")
+    bullet(lines, f"熱圖類型為 `{heatmap_type}`。", f"Heat-map type is `{heatmap_type}`.")
+    layer_min, layer_max = scan.get("start_layer_min", "-"), scan.get("end_layer_max", "-")
+    bullet(lines, f"掃描層範圍為 `{layer_min}` 至 `{layer_max}`。",
+           f"Scanned layer range is `{layer_min}` to `{layer_max}`.")
+    block_min, block_max = scan.get("min_block_len", "-"), scan.get("max_block_len", "-")
+    bullet(lines, f"區塊長度為 `{block_min}` 至 `{block_max}`。",
+           f"Block length is `{block_min}` to `{block_max}`.")
+    repeats = summary.get("repeat_count", "-")
+    cells = summary.get("cell_count", "-")
+    bullet(lines, f"重複 `{repeats}` 次，共 `{cells}` 個格點。", f"`{repeats}` repeats across `{cells}` cells.")
+    for channel_id in ("probe_a", "probe_b"):
+        probe = summary.get(channel_id)
+        if isinstance(probe, dict) and probe:
+            chinese, english = _channel_name(channel_id, probe.get("label"))
+            task = probe.get("task_type", "-")
+            task_zh, task_en = _TASK_NAMES.get(task, (task, task))
+            seeds = probe.get("seeds", [])
+            bullet(lines, f"{chinese}｜任務 `{task_zh}`｜種子 `{seeds}`",
+                   f"{english} | Task `{task_en}` | Seeds `{seeds}`")
+
+    section(lines, "座標怎麼看", "Coordinates")
+    for axis in ("x", "y"):
+        chinese, english = _axis_name(summary, axis)
+        bullet(lines, f"`{axis}` 軸是{chinese}。", f"The `{axis}` axis shows {english}.")
+    if _axis_name(summary, "x")[1] == "End layer (j)" and _axis_name(summary, "y")[1] == "Start layer (i)":
+        bullet(lines, "每個格點會將 `i..j` 的區塊重複插入 `repeat_count` 次，區塊長度為 `j - i + 1`。",
+               "Each cell inserts the `i..j` block `repeat_count` times. Block length is `j - i + 1`.")
+
+    section(lines, "結果怎麼解讀", "Result Interpretation")
+    for chinese, english in _READING_GUIDE[1:]:
+        bullet(lines, chinese, english)
+    bullet(lines, "色階會截斷極端分數差，以保留其餘格點的對比。",
+           "The color scale clips extreme deltas to preserve contrast across the remaining cells.")
+
+    section(lines, "檔案索引", "File Index")
+    for chinese, english, key in (
+        ("總覽 PNG", "Overview PNG", "png_path"),
+        ("摘要 JSON", "Summary JSON", "summary_path"),
+        ("前幾名候選 CSV", "Top candidates CSV", "top_candidates_csv_path"),
+    ):
+        bullet(lines, f"{chinese}：`{manifest[key]}`", f"{english}: `{manifest[key]}`")
+    for channel_id, files in channels.items():
+        chinese, english = _CHANNEL_NAMES[channel_id]
+        bullet(lines, f"{chinese} PNG：`{files['png_path']}`", f"{english} PNG: `{files['png_path']}`")
 
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
@@ -1108,6 +698,8 @@ def build_heat_map_artifacts(
     selected_config_id: str,
     status: str,
 ) -> dict[str, Any]:
+    _load_font(18)
+    _load_font(30, bold=True)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     matrix_path = output_dir / "matrix.csv"
@@ -1125,7 +717,7 @@ def build_heat_map_artifacts(
     _write_top_candidates_csv(top_candidates_csv_path, combined_summary)
     write_json(top_candidates_json_path, {"top_candidates": combined_summary.get("top_candidates", [])})
     write_json(summary_path, heat_map_summary)
-    _write_overview_heatmap_png(
+    _write_heatmap_png(
         png_path,
         suite_id=suite_id,
         summary=heat_map_summary,
@@ -1152,11 +744,12 @@ def build_heat_map_artifacts(
             _write_top_candidates_csv(channel_top_candidates_csv_path, projected)
             write_json(channel_top_candidates_json_path, {"top_candidates": projected.get("top_candidates", [])})
             write_json(channel_summary_path, projected)
-            _write_annotated_single_panel_png(
+            _write_heatmap_png(
                 channel_png_path,
-                {**projected, "suite_id": suite_id},
                 suite_id=suite_id,
-                figure_title=f"{base_config_id} | {projected.get('channel_label', channel_id)}",
+                summary=heat_map_summary,
+                base_config_id=base_config_id,
+                channel_id=channel_id,
             )
             channel_artifacts[channel_id] = {
                 "matrix_path": str(channel_matrix_path.resolve()),

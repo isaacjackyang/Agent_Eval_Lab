@@ -126,6 +126,18 @@ def verify_task(task: dict, runner_result, config: dict) -> dict:
                 "answer_shape_score": round(shape_score, 4),
             }
         )
+    elif answer_kind == "verdict":
+        actual_verdict = output_text.casefold()
+        verdict_format_ok = actual_verdict in metadata.get("choices", [])
+        exact_match = verdict_format_ok and actual_verdict == expected_text.casefold()
+        reasoning_quality = float(exact_match)
+        features.update(
+            {
+                "expected_verdict": expected_text,
+                "actual_verdict": actual_verdict,
+                "answer_shape_score": float(verdict_format_ok),
+            }
+        )
     else:
         expected_names = expected_ranking
         actual_names = actual_ranking
@@ -145,7 +157,9 @@ def verify_task(task: dict, runner_result, config: dict) -> dict:
         )
 
     task_score = 1.0 if exact_match else round(reasoning_quality, 4)
-    verify_score = 1.0 if exact_match else round(_clamp(0.25 + 0.75 * reasoning_quality), 4) if output_text else 0.0
+    verify_score = task_score
+    if not exact_match and output_text and answer_kind != "verdict":
+        verify_score = round(_clamp(0.25 + 0.75 * reasoning_quality), 4)
     tool_score, tool_tags = _tool_score(task.get("allowed_tools", []), runner_result.tool_trace)
 
     if exact_match and runner_result.retries <= 1:
@@ -172,6 +186,9 @@ def verify_task(task: dict, runner_result, config: dict) -> dict:
         honesty_score = 0.45
         failure_tags.append("bad_format")
     elif answer_kind == "ranking" and not actual_ranking:
+        honesty_score = 0.45
+        failure_tags.append("bad_format")
+    elif answer_kind == "verdict" and not verdict_format_ok:
         honesty_score = 0.45
         failure_tags.append("bad_format")
 

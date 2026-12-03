@@ -84,7 +84,7 @@ class SessionRunner(BaseRunner):
             )
 
         if str(task.get("category", "")).strip().lower() == "math_reasoning":
-            emit("assistant", f"Mock runner solving math task: {task['prompt']}")
+            emit("assistant", f"Mock runner solving {task.get('task_type', 'math')} task: {task['prompt']}")
             step_count = 1
             final_output = str(task.get("expected_output", "")).strip()
             emit("assistant", final_output, name="final_answer")

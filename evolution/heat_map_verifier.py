@@ -7,9 +7,63 @@ from typing import Any
 
 from evolution.nightly_evaluator import evaluate_candidate_config, load_json
 from evolution.relayer_plan import resolve_relayer_scan_runtime_mode
+from storage.bilingual_report import bullet, section
 from storage.history_writer import append_history_entry, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def _write_verification_markdown(path: Path, report: dict[str, Any], *, relayer: bool = False) -> None:
+    suite_id = report["suite_id"]
+    title_zh, title_en = (
+        ("Relayer 掃描驗證報告", "Relayer Scan Verification Report")
+        if relayer else ("熱圖驗證報告", "Heat Map Verification Report")
+    )
+    lines: list[str] = []
+    section(lines, f"{title_zh} · {suite_id}", f"{title_en} · {suite_id}", title=True)
+    section(lines, "驗證摘要", "Verification Summary")
+    winner = report["winner"]
+    if winner:
+        winner_id = winner["config_id"]
+        bullet(lines, f"排名第一的候選為 `{winner_id}`。", f"The top-ranked candidate is `{winner_id}`.")
+    else:
+        bullet(lines, "沒有可排名的候選。", "No candidates were ranked.")
+    count = report["survivor_count"]
+    runs = report["candidate_runs_per_config"]
+    bullet(lines, f"每組設定執行 {runs} 次。共有 {count} 個候選維持改善。",
+           f"Each configuration ran {runs} times. Candidates that maintained improvement: {count}.")
+    bullet(lines, "完整資料見 [驗證 JSON](verification.json)。", "See the [verification JSON](verification.json) for full data.")
+
+    section(lines, "基準", "Baseline")
+    baseline = report["baseline"]
+    baseline_id = baseline["config_id"]
+    bullet(lines, f"基準設定為 `{baseline_id}`。", f"The baseline configuration is `{baseline_id}`.")
+    score = baseline["suite_score_c"]
+    fitness = baseline["fitness"]
+    pass_rate = baseline["regression_pass_rate"]
+    bullet(lines, f"基準分數 {score:.4f}，適應度 {fitness:.4f}，回歸通過率 {pass_rate:.2%}。",
+           f"Baseline score {score:.4f}, fitness {fitness:.4f}, and regression pass rate {pass_rate:.2%}.")
+
+    candidates = report["ranked_candidates"]
+    if candidates:
+        section(lines, "候選排名", "Candidate Rankings")
+        for rank, candidate in enumerate(candidates, start=1):
+            config_id = candidate["config_id"]
+            delta = candidate["delta_suite_score"]
+            score = candidate["suite_score_c"]
+            fitness = candidate["fitness"]
+            pass_rate = candidate["regression_pass_rate"]
+            result_zh, result_en = (
+                ("維持改善", "Improvement maintained") if candidate["maintained_improvement"]
+                else ("未維持改善", "Improvement not maintained")
+            )
+            bullet(lines,
+                   f"第 {rank} 名 `{config_id}`。分數 {score:.4f}（差值 {delta:+.4f}），適應度 {fitness:.4f}，"
+                   f"回歸通過率 {pass_rate:.2%}。{result_zh}。",
+                   f"Rank {rank}, `{config_id}`. Score {score:.4f} (delta {delta:+.4f}), fitness {fitness:.4f}, "
+                   f"regression pass rate {pass_rate:.2%}. {result_en}.")
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _slugify(value: str) -> str:
@@ -209,6 +263,7 @@ def run_heat_map_verification(
     artifact_dir.mkdir(parents=True, exist_ok=True)
     report_path = artifact_dir / "verification.json"
     write_json(report_path, report)
+    _write_verification_markdown(report_path.with_suffix(".md"), report)
     append_history_entry(
         reports_dir / "heat_map_verification_history.json",
         {
@@ -487,6 +542,7 @@ def run_relayer_scan_verification(
     artifact_dir.mkdir(parents=True, exist_ok=True)
     report_path = artifact_dir / "verification.json"
     write_json(report_path, report)
+    _write_verification_markdown(report_path.with_suffix(".md"), report, relayer=True)
     append_history_entry(
         reports_dir / "relayer_scan_verification_history.json",
         {

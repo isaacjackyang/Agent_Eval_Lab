@@ -205,10 +205,10 @@ class HeatMapArtifactTests(unittest.TestCase):
             self.assertTrue(str(manifest["readme_path"]).endswith("README.md"))
 
             readme_text = (output_dir / "README.md").read_text(encoding="utf-8")
-            self.assertIn("## TL;DR / 快速摘要", readme_text)
-            self.assertIn("Quick Start / 先看哪裡", readme_text)
-            self.assertIn("Coordinates / 座標怎麼看", readme_text)
-            self.assertIn("先看 `heatmap.png`", readme_text)
+            self.assertIn("快速摘要<br>\nQuick Summary\n---", readme_text)
+            self.assertIn("先看哪裡<br>\nQuick Start\n---", readme_text)
+            self.assertIn("座標怎麼看<br>\nCoordinates\n---", readme_text)
+            self.assertIn("- 先看 `heatmap.png` 掌握掃描結果。<br>\n  Open `heatmap.png`", readme_text)
 
             with (output_dir / "matrix.csv").open("r", encoding="utf-8", newline="") as handle:
                 rows = list(csv.reader(handle))

@@ -6,9 +6,10 @@ from pathlib import Path
 from typing import Callable
 
 
-TASK_TYPE_CHOICES = ("math",)
+TASK_TYPE_CHOICES = ("math", "logic")
 TASK_TYPE_OPTIONS = [
     {"value": "math", "label": "Math Calculation"},
+    {"value": "logic", "label": "Logical Judgment and Reasoning"},
 ]
 
 PEOPLE = ["Ava", "Ben", "Cora", "Dylan", "Eli", "Faye", "Gabe", "Hana"]
@@ -236,21 +237,72 @@ BUILDERS = (
 )
 
 
+def _build_logical_judgment(rng: random.Random) -> dict:
+    names = ("amber", "cobalt", "copper", "gold", "indigo", "jade", "onyx", "silver")
+    source_a, bridge_a, source_b, bridge_b, target, spare_a, spare_b = rng.sample(names, 7)
+    states = ("active", "inactive")
+    verdicts = ("entailed", "contradicted", "unknown")
+    verdict = rng.choice(verdicts)
+    target_state = rng.choice(states)
+    opposite = "inactive" if target_state == "active" else "active"
+
+    rules = []
+    starting_facts = {}
+    for source, bridge, conclusion in ((source_a, bridge_a, target_state), (source_b, bridge_b, opposite)):
+        source_state, bridge_state = rng.choices(states, k=2)
+        starting_facts[conclusion] = f"Fact: {source} is {source_state}."
+        rules.extend([
+            f"Rule: If {source} is {source_state}, then {bridge} is {bridge_state}.",
+            f"Rule: If {bridge} is {bridge_state}, then {target} is {conclusion}.",
+        ])
+
+    facts = [f"Fact: {spare_a} is {rng.choice(states)}."]
+    if verdict == "unknown":
+        facts.append(f"Fact: {spare_b} is {rng.choice(states)}.")
+    else:
+        facts.append(starting_facts[target_state if verdict == "entailed" else opposite])
+    rng.shuffle(facts)
+    rng.shuffle(rules)
+    prompt = "\n".join([
+        "Judge the claim using the facts and one-way rules below.",
+        "A claim is entailed if it follows from the rules and contradicted if its opposite follows.",
+        "If neither follows, the claim is unknown. Missing information is not evidence of either state.",
+        *facts,
+        *rules,
+        f"Claim: {target} is {target_state}.",
+        "Return exactly one verdict: entailed, contradicted, or unknown.",
+    ])
+    return {
+        "family": "conditional_deduction",
+        "title": "Logical Judgment and Reasoning",
+        "prompt": prompt,
+        "expected_output": verdict,
+        "answer_kind": "verdict",
+        "choices": list(verdicts),
+        "explanation": {
+            "entailed": "Two rules derive the claimed state.",
+            "contradicted": "Two rules derive the opposite state.",
+            "unknown": "Neither chain has an established starting fact.",
+        }[verdict],
+    }
+
+
 def generate_task(run_id: str, workspace_root: Path, seed: int | None = None, task_type: str | None = None) -> dict:
     normalized_task_type = str(task_type or "math").strip().lower() or "math"
-    if normalized_task_type not in {"math", "auto"}:
-        raise ValueError(f"Unsupported math reasoning task type: {task_type}")
+    if normalized_task_type not in (*TASK_TYPE_CHOICES, "auto"):
+        raise ValueError(f"Unsupported reasoning task type: {task_type}")
 
     rng = random.Random(seed if seed is not None else run_id)
     workspace_root.mkdir(parents=True, exist_ok=True)
-    builder = rng.choice(BUILDERS)
+    is_logic = normalized_task_type == "logic"
+    builder = _build_logical_judgment if is_logic else rng.choice(BUILDERS)
     spec = builder(rng)
     expected_output = _normalize_answer_text(spec["expected_output"])
 
     return {
-        "id": "math_reasoning_01",
+        "id": "logic_reasoning_01" if is_logic else "math_reasoning_01",
         "category": "math_reasoning",
-        "task_type": "math",
+        "task_type": "logic" if is_logic else "math",
         "task_type_requested": normalized_task_type,
         "prompt": spec["prompt"],
         "workspace_root": str(workspace_root.resolve()),

@@ -255,14 +255,18 @@ class OpenClawCliRunner(BaseRunner):
 
         if str(task.get("category", "")).strip().lower() == "math_reasoning":
             answer_kind = str(task.get("metadata", {}).get("answer_kind", "integer"))
-            format_hint = (
-                'Return the final order as {"type":"final","answer":"Name1 > Name2 > Name3 > Name4"}.'
-                if answer_kind == "ranking"
-                else 'Return the final integer as {"type":"final","answer":"42"}.'
+            format_hint = {
+                "ranking": 'Return the final order as {"type":"final","answer":"Name1 > Name2 > Name3 > Name4"}.',
+                "verdict": 'Return the verdict as {"type":"final","answer":"VERDICT"}, replacing VERDICT with your choice.',
+            }.get(answer_kind, 'Return the final integer as {"type":"final","answer":"42"}.')
+            benchmark = (
+                "This is a logical judgment and reasoning benchmark."
+                if answer_kind == "verdict"
+                else "This is a math and reasoning benchmark, not a retrieval task."
             )
             instructions = [
                 "You are operating through OpenClaw inside the local evaluation sandbox.",
-                "This is a math and reasoning benchmark, not a retrieval task.",
+                benchmark,
                 "Do not search for files or paths.",
                 "Solve the task directly and return only the final answer.",
                 format_hint,

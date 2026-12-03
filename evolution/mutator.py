@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from evolution.relayer_plan import resolve_relayer_scan_runtime_mode, resolve_relayer_scan_settings
+from generators.task_dispatch import TASK_TYPE_OPTIONS
 
 
 DEFAULT_AGENT_ARCHITECTURE: dict[str, Any] = {
@@ -254,12 +255,7 @@ HEAT_MAP_SCAN_FIELD_OPTIONS: list[dict[str, Any]] = [
     },
 ]
 
-HEAT_MAP_TASK_TYPE_OPTIONS: list[dict[str, str]] = [
-    {"value": "deployment", "label": "Deployment"},
-    {"value": "handoff", "label": "Handoff"},
-    {"value": "operations", "label": "Operations"},
-    {"value": "math", "label": "Math Calculation"},
-]
+HEAT_MAP_TASK_TYPE_LABELS = {item["value"]: item["label"] for item in TASK_TYPE_OPTIONS if item["value"] != "auto"}
 
 DEFAULT_HEAT_MAP_PROBE_A = {
     "id": "probe_a",
@@ -346,7 +342,7 @@ def heat_map_dimension_options() -> list[dict[str, Any]]:
 
 
 def heat_map_task_type_options() -> list[dict[str, str]]:
-    return copy.deepcopy(HEAT_MAP_TASK_TYPE_OPTIONS)
+    return [{"value": value, "label": label} for value, label in HEAT_MAP_TASK_TYPE_LABELS.items()]
 
 
 def _normalize_heat_map_seed_values(raw_values: Any, *, fallback: list[int]) -> list[int]:
@@ -367,8 +363,7 @@ def _normalize_heat_map_seed_values(raw_values: Any, *, fallback: list[int]) -> 
 
 def _normalize_heat_map_task_type(raw_value: Any, *, default: str) -> str:
     task_type = str(raw_value or default).strip().lower() or default
-    valid = {item["value"] for item in HEAT_MAP_TASK_TYPE_OPTIONS}
-    if task_type not in valid:
+    if task_type not in HEAT_MAP_TASK_TYPE_LABELS:
         raise ValueError(f"Unsupported heat-map probe task type: {task_type}")
     return task_type
 
@@ -378,9 +373,12 @@ def _resolve_heat_map_probe(heat_map_cfg: dict[str, Any], *, key: str, fallback:
     if not isinstance(raw_probe, dict):
         raw_probe = {}
     task_type = _normalize_heat_map_task_type(raw_probe.get("task_type"), default=str(fallback["task_type"]))
+    label = str(raw_probe.get("label") or fallback["label"])
+    if task_type != fallback["task_type"] and label == fallback["label"]:
+        label = HEAT_MAP_TASK_TYPE_LABELS[task_type]
     return {
         "id": str(raw_probe.get("id") or fallback["id"]),
-        "label": str(raw_probe.get("label") or fallback["label"]),
+        "label": label,
         "task_type": task_type,
         "seeds": _normalize_heat_map_seed_values(raw_probe.get("seeds"), fallback=list(fallback["seeds"])),
     }

@@ -35,6 +35,26 @@ class TaskDispatchTests(unittest.TestCase):
         self.assertEqual(task["category"], "file_retrieval")
         self.assertEqual(benchmark["id"], "km_dynamic_retrieval_01")
 
+    def test_logic_task_uses_its_own_benchmark_and_seeded_verdicts(self) -> None:
+        self.assertIn("logic", TASK_TYPE_CHOICES)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            def make_task(seed: int) -> tuple[dict, dict]:
+                return build_task_and_benchmark(
+                    run_id="dispatch_logic_run",
+                    workspace_root=Path(temp_dir),
+                    seed=seed,
+                    task_type="logic",
+                )
+
+            tasks = [make_task(seed)[0] for seed in range(12)]
+            first, benchmark = make_task(0)
+
+        self.assertEqual(first, tasks[0])
+        self.assertEqual(first["id"], benchmark["id"])
+        self.assertEqual(benchmark["id"], "logic_reasoning_01")
+        self.assertEqual(first["allowed_tools"], [])
+        self.assertEqual({task["expected_output"] for task in tasks}, {"entailed", "contradicted", "unknown"})
+
 
 if __name__ == "__main__":
     unittest.main()

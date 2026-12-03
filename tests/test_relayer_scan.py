@@ -103,10 +103,10 @@ class RelayerScanTests(unittest.TestCase):
             self.assertTrue(str(manifest["readme_path"]).endswith("README.md"))
 
             readme_text = (output_dir / "README.md").read_text(encoding="utf-8")
-            self.assertIn("## TL;DR / 快速摘要", readme_text)
-            self.assertIn("Quick Start / 先看哪裡", readme_text)
-            self.assertIn("Interpretation / 怎麼解讀", readme_text)
-            self.assertIn("先看 `artifacts/heatmap.png`", readme_text)
+            self.assertIn("快速摘要<br>\nQuick Summary\n---", readme_text)
+            self.assertIn("先看哪裡<br>\nQuick Start\n---", readme_text)
+            self.assertIn("怎麼解讀<br>\nInterpretation\n---", readme_text)
+            self.assertIn("- 先看 `artifacts/heatmap.png`，掌握各層區間的模擬排名。<br>\n  Open `artifacts/heatmap.png`", readme_text)
 
             history = json.loads((reports_dir / "relayer_scan_history.json").read_text(encoding="utf-8"))
             self.assertEqual(history["history"][-1]["candidate_count"], 5)

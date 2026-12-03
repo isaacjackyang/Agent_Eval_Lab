@@ -120,12 +120,46 @@ def _find_expected_path(workspace_root: Path) -> str:
     return ""
 
 
-def _is_math_prompt(prompt: str) -> bool:
+def _is_direct_answer_prompt(prompt: str) -> bool:
     lowered = prompt.lower()
     return "math and reasoning benchmark" in lowered or '{"type":"final","answer"' in lowered
 
 
-def _solve_math_prompt(prompt: str) -> str:
+def _solve_logical_judgment(prompt: str) -> str | None:
+    claim = re.search(r"^Claim: (\w+) is (active|inactive)\.$", prompt, re.MULTILINE)
+    if not claim:
+        return None
+
+    facts = set(re.findall(r"^Fact: (\w+) is (active|inactive)\.$", prompt, re.MULTILINE))
+    rules = re.findall(
+        r"^Rule: If (\w+) is (active|inactive), then (\w+) is (active|inactive)\.$",
+        prompt,
+        re.MULTILINE,
+    )
+    while True:
+        derived = {
+            (target, target_state)
+            for source, source_state, target, target_state in rules
+            if (source, source_state) in facts
+        } - facts
+        if not derived:
+            break
+        facts.update(derived)
+
+    target, state = claim.groups()
+    if (target, state) in facts:
+        return "entailed"
+    opposite = "inactive" if state == "active" else "active"
+    if (target, opposite) in facts:
+        return "contradicted"
+    return "unknown"
+
+
+def _solve_direct_answer_prompt(prompt: str) -> str:
+    verdict = _solve_logical_judgment(prompt)
+    if verdict is not None:
+        return verdict
+
     arithmetic_match = re.search(r"Compute the integer value of ([0-9+\-*/ ()]+)\.", prompt)
     if arithmetic_match:
         expression = arithmetic_match.group(1)
@@ -203,14 +237,14 @@ def handle_agent() -> None:
     agent = _extract_agent(config, agent_id)
     workspace_root = Path(agent["workspace"])
 
-    if _is_math_prompt(prompt):
-        answer = _solve_math_prompt(prompt)
+    if _is_direct_answer_prompt(prompt):
+        answer = _solve_direct_answer_prompt(prompt)
         _print_json(
             {
                 "ok": True,
                 "answer": answer,
                 "trace": [
-                    {"type": "assistant", "text": "Solving math benchmark directly."},
+                    {"type": "assistant", "text": "Solving benchmark directly."},
                     {"type": "assistant", "text": answer},
                 ],
                 "usage": {"total_tokens": max(24, len(prompt) // 2), "step_count": 1},
